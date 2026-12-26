@@ -67,6 +67,13 @@ class TurboPreferences(context: Context) {
         prefs.edit().remove(KEY_SESSIONS).apply()
     }
 
+    fun getFloatingNote(): String =
+        prefs.getString(KEY_FLOATING_NOTE, "") ?: ""
+
+    fun saveFloatingNote(text: String) {
+        prefs.edit().putString(KEY_FLOATING_NOTE, text).apply()
+    }
+
     private fun loadSettings(): TurboSettings {
         val profileRaw = prefs.getString("default_profile", TurboProfile.PERFORMANCE.name)
         val profile = runCatching { TurboProfile.valueOf(profileRaw ?: "") }
@@ -79,11 +86,13 @@ class TurboPreferences(context: Context) {
             overrideBrightness = prefs.getBoolean("override_brightness", false),
             gamingBrightness = prefs.getInt("gaming_brightness", 180).coerceIn(20, 255),
             showFloatingHud = prefs.getBoolean("show_hud", true),
+            showMiniHud = prefs.getBoolean("show_mini_hud", false),
             sidebarOnRight = prefs.getBoolean("sidebar_right", true),
             hudOpacity = prefs.getFloat("hud_opacity", 0.88f).coerceIn(0.45f, 1.0f),
             pollingIntervalSec = prefs.getInt("poll_sec", 1).coerceIn(1, 3),
             pingHost = prefs.getString("ping_host", "1.1.1.1") ?: "1.1.1.1",
-            defaultProfile = profile
+            defaultProfile = profile,
+            onboardingDone = prefs.getBoolean("onboarding_done", false)
         )
     }
 
@@ -95,11 +104,13 @@ class TurboPreferences(context: Context) {
             .putBoolean("override_brightness", s.overrideBrightness)
             .putInt("gaming_brightness", s.gamingBrightness)
             .putBoolean("show_hud", s.showFloatingHud)
+            .putBoolean("show_mini_hud", s.showMiniHud)
             .putBoolean("sidebar_right", s.sidebarOnRight)
             .putFloat("hud_opacity", s.hudOpacity)
             .putInt("poll_sec", s.pollingIntervalSec)
             .putString("ping_host", s.pingHost)
             .putString("default_profile", s.defaultProfile.name)
+            .putBoolean("onboarding_done", s.onboardingDone)
             .apply()
     }
 
@@ -153,5 +164,6 @@ class TurboPreferences(context: Context) {
         private const val KEY_PINNED_GAMES = "pinned_games"
         private const val KEY_GAME_PROFILE_PREFIX = "profile_"
         private const val KEY_SESSIONS = "gaming_sessions"
+        private const val KEY_FLOATING_NOTE = "floating_note_text"
     }
 }

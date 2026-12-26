@@ -1,6 +1,7 @@
 package com.turbolyon.app.service
 
 import android.annotation.SuppressLint
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,8 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -20,6 +23,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -49,12 +53,22 @@ class TurboOverlayService : Service() {
     private var monitorJob: Job? = null
     private lateinit var windowManager: WindowManager
     private lateinit var notificationManager: NotificationManager
+    private lateinit var audioManager: AudioManager
+    private lateinit var miniApps: FloatingMiniApps
 
     private var handleView: View? = null
     private var panelView: View? = null
+    private var miniHudView: TextView? = null
     private var isPanelOpen = false
+    private var miniHudActive = false
+
+    // Saved panel position so moving it persists during session
+    private var panelX = 0
+    private var panelY = 0
+    private var panelPosInitialized = false
 
     // Live UI references inside expanded glass panel
+    private var timerText: TextView? = null
     private var pingText: TextView? = null
     private var speedText: TextView? = null
     private var ramText: TextView? = null
@@ -62,12 +76,14 @@ class TurboOverlayService : Service() {
     private var dndChip: TextView? = null
     private var rotChip: TextView? = null
     private var awakeChip: TextView? = null
+    private var miniHudChip: TextView? = null
 
     // Session tracking
     private var activePackage: String = ""
     private var activeGameName: String = "Game Session"
     private var activeProfile: TurboProfile = TurboProfile.PERFORMANCE
     private var sessionStartMs: Long = 0L
+    private var timerStartMs: Long = 0L
     private var peakTempC: Float = 0f
     private var pingSum: Long = 0L
     private var pingCount: Int = 0
@@ -84,8 +100,11 @@ class TurboOverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val app = application as TurboLyonApp
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        miniApps = FloatingMiniApps(this, windowManager, app.preferences)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -106,15 +125,18 @@ class TurboOverlayService : Service() {
         }.getOrDefault(settings.defaultProfile)
 
         sessionStartMs = System.currentTimeMillis()
+        timerStartMs = sessionStartMs
         peakTempC = 0f
         pingSum = 0L
         pingCount = 0
+        miniHudActive = settings.showMiniHud
 
         startForeground(NOTIFICATION_ID, buildNotification("Starting…"))
         applyGamingProfile()
 
         if (settings.showFloatingHud && Settings.canDrawOverlays(this)) {
             showEdgeHandle()
+            if (miniHudActive) showMiniHud()
         }
 
         startTelemetryLoop()
@@ -123,6 +145,7 @@ class TurboOverlayService : Service() {
 
     override fun onDestroy() {
         monitorJob?.cancel()
+        miniApps.closeAll()
         removeOverlays()
         restoreSystemSettings()
         recordCurrentSession()
@@ -275,8 +298,8 @@ class TurboOverlayService : Service() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.argb((settings.hudOpacity * 170).toInt(), 124, 231, 255))
-                setStroke(dp(1), Color.argb(180, 255, 255, 255))
+                setColor(Color.argb((settings.hudOpacity * 190).toInt(), 124, 231, 255))
+                setStroke(dp(1), Color.argb(200, 255, 255, 255))
             }
         }
 
@@ -285,8 +308,8 @@ class TurboOverlayService : Service() {
             (if (awakeActive) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)
 
         val params = WindowManager.LayoutParams(
-            dp(8),
-            dp(72),
+            dp(9),
+            dp(78),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT
@@ -327,6 +350,70 @@ class TurboOverlayService : Service() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showMiniHud() {
+        if (miniHudView != null) return
+        val settings = (application as TurboLyonApp).preferences.settings.value
+        val pill = TextView(this).apply {
+            text = "— ms  •  —°C  •  —%"
+            setTextColor(Color.rgb(124, 231, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.argb((settings.hudOpacity * 185).toInt(), 8, 14, 28))
+                setStroke(dp(1), Color.argb(110, 124, 231, 255))
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(18)
+            y = dp(44)
+        }
+
+        var sx = 0
+        var sy = 0
+        var tx = 0f
+        var ty = 0f
+        pill.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = params.x
+                    sy = params.y
+                    tx = event.rawX
+                    ty = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = sx + (event.rawX - tx).toInt()
+                    params.y = sy + (event.rawY - ty).toInt()
+                    runCatching { windowManager.updateViewLayout(pill, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        runCatching {
+            windowManager.addView(pill, params)
+            miniHudView = pill
+        }
+    }
+
+    private fun removeMiniHud() {
+        miniHudView?.let { runCatching { windowManager.removeView(it) } }
+        miniHudView = null
+    }
+
     private fun togglePanel() {
         if (isPanelOpen) {
             removePanel()
@@ -335,49 +422,103 @@ class TurboOverlayService : Service() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun showGlassPanel() {
         if (panelView != null) return
         val settings = (application as TurboLyonApp).preferences.settings.value
-        val onRight = settings.sidebarOnRight
+
+        if (!panelPosInitialized) {
+            panelX = dp(22)
+            panelY = dp(86)
+            panelPosInitialized = true
+        }
+
+        val params = WindowManager.LayoutParams(
+            dp(292),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = panelX
+            y = panelY
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(12), dp(14), dp(14))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24).toFloat()
-                setColor(Color.argb((settings.hudOpacity * 225).toInt(), 14, 20, 38))
-                setStroke(dp(1), Color.argb(95, 255, 255, 255))
+                cornerRadius = dp(26).toFloat()
+                setColor(Color.argb((settings.hudOpacity * 234).toInt(), 11, 17, 34))
+                setStroke(dp(1), Color.argb(115, 255, 255, 255))
             }
         }
 
-        val titleRow = LinearLayout(this).apply {
+        // Draggable Header Bar (move entire panel anywhere!)
+        val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(6))
         }
         val title = TextView(this).apply {
-            text = "Turbo Lyon"
+            text = "⠿  Turbo Lyon"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        timerText = TextView(this).apply {
+            text = formatElapsed(System.currentTimeMillis() - timerStartMs)
+            setTextColor(Color.rgb(94, 234, 212))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(0, 0, dp(10), 0)
+        }
         val closeBtn = TextView(this).apply {
             text = "✕"
-            setTextColor(Color.argb(200, 255, 255, 255))
+            setTextColor(Color.argb(215, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setPadding(dp(8), dp(2), dp(2), dp(2))
+            setPadding(dp(8), dp(2), dp(4), dp(2))
             setOnClickListener { removePanel() }
         }
-        titleRow.addView(title)
-        titleRow.addView(closeBtn)
-        root.addView(titleRow)
+        headerRow.addView(title)
+        headerRow.addView(timerText)
+        headerRow.addView(closeBtn)
+
+        var sx = 0
+        var sy = 0
+        var tx = 0f
+        var ty = 0f
+        headerRow.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = params.x
+                    sy = params.y
+                    tx = event.rawX
+                    ty = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = sx + (event.rawX - tx).toInt()
+                    params.y = sy + (event.rawY - ty).toInt()
+                    panelX = params.x
+                    panelY = params.y
+                    runCatching { windowManager.updateViewLayout(root, params) }
+                    true
+                }
+                else -> false
+            }
+        }
+        root.addView(headerRow)
 
         val subtitle = TextView(this).apply {
-            text = "$activeGameName • ${activeProfile.label}"
-            setTextColor(Color.argb(175, 165, 210, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setPadding(0, dp(2), 0, dp(10))
+            text = "$activeGameName • ${activeProfile.label} • Drag bar to move"
+            setTextColor(Color.argb(165, 165, 210, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(2), 0, 0, dp(10))
         }
         root.addView(subtitle)
 
@@ -387,7 +528,6 @@ class TurboOverlayService : Service() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(6), 0, dp(10))
         }
-
         pingText = makeStatTile("PING", "— ms", Color.rgb(124, 231, 255)).also {
             row1.addView(it.first)
         }.second
@@ -400,14 +540,14 @@ class TurboOverlayService : Service() {
         tempText = makeStatTile("TEMP", "—°C", Color.rgb(251, 191, 36)).also {
             row2.addView(it.first)
         }.second
-
         root.addView(row1)
         root.addView(row2)
 
-        // Quick Toggles
-        val chipsRow = LinearLayout(this).apply {
+        // MIUI Game Turbo Quick Tools (2 rows of 3)
+        root.addView(makeSectionLabel("QUICK TOOLS"))
+        val toolsRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(10))
+            setPadding(0, dp(4), 0, dp(5))
         }
         dndChip = makeToggleChip("DND", dndActive) {
             if (PermissionUtils.hasDndAccess(this)) {
@@ -443,21 +583,76 @@ class TurboOverlayService : Service() {
             styleToggleChip(awakeChip!!, awakeActive)
             refreshHandleFlags()
         }
-        chipsRow.addView(dndChip)
-        chipsRow.addView(rotChip)
-        chipsRow.addView(awakeChip)
-        root.addView(chipsRow)
+        toolsRow1.addView(dndChip)
+        toolsRow1.addView(rotChip)
+        toolsRow1.addView(awakeChip)
+        root.addView(toolsRow1)
+
+        val toolsRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        miniHudChip = makeToggleChip("Mini HUD", miniHudActive) {
+            miniHudActive = !miniHudActive
+            styleToggleChip(miniHudChip!!, miniHudActive)
+            if (miniHudActive) showMiniHud() else removeMiniHud()
+        }
+        val guardChip = makeToggleChip("Touch Guard", false) {
+            removePanel()
+            miniApps.toggleTouchGuard()
+        }
+        val resetTimerChip = makeToggleChip("Reset Timer", false) {
+            timerStartMs = System.currentTimeMillis()
+            timerText?.text = "00:00"
+        }
+        toolsRow2.addView(miniHudChip)
+        toolsRow2.addView(guardChip)
+        toolsRow2.addView(resetTimerChip)
+        root.addView(toolsRow2)
+
+        // Floating Apps Dock (MIUI Game Turbo style)
+        root.addView(makeSectionLabel("FLOATING APPS"))
+        val appsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        val appsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        appsRow.addView(makeAppPill("🌐 Browser") {
+            removePanel()
+            miniApps.toggleBrowser()
+        })
+        appsRow.addView(makeAppPill("📝 Notes") {
+            removePanel()
+            miniApps.toggleNotes()
+        })
+        appsRow.addView(makeAppPill("🧮 Calc") {
+            removePanel()
+            miniApps.toggleCalculator()
+        })
+        // Add shortcut pills for common installed apps in freeform/multi-window mode
+        val quickPkgs = listOf(
+            "com.whatsapp" to "WhatsApp",
+            "com.discord" to "Discord",
+            "org.telegram.messenger" to "Telegram",
+            "com.google.android.youtube" to "YouTube"
+        )
+        quickPkgs.forEach { (pkg, name) ->
+            if (packageManager.getLaunchIntentForPackage(pkg) != null) {
+                appsRow.addView(makeAppPill("↗ $name") {
+                    removePanel()
+                    launchInFreeform(pkg)
+                })
+            }
+        }
+        appsScroll.addView(appsRow)
+        root.addView(appsScroll)
 
         // Brightness slider (if allowed)
         if (PermissionUtils.checkAll(this).writeSettings) {
             val currentBright = runCatching {
                 Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
             }.getOrDefault(160)
-            val sliderLabel = TextView(this).apply {
-                text = "Brightness"
-                setTextColor(Color.argb(180, 255, 255, 255))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            }
+            root.addView(makeSliderLabel("Brightness"))
             val slider = SeekBar(this).apply {
                 max = 255
                 progress = currentBright
@@ -483,14 +678,35 @@ class TurboOverlayService : Service() {
                     override fun onStopTrackingTouch(sb: SeekBar?) {}
                 })
             }
-            root.addView(sliderLabel)
             root.addView(slider)
         }
 
-        // Action Buttons
+        // Media Volume slider
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        root.addView(makeSliderLabel("Media Volume"))
+        val volSlider = SeekBar(this).apply {
+            max = maxVol
+            progress = curVol
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        runCatching {
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, value, 0)
+                        }
+                    }
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(volSlider)
+
+        // Bottom Action Buttons
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
         val openAppBtn = Button(this).apply {
             text = "Open App"
@@ -498,8 +714,8 @@ class TurboOverlayService : Service() {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.argb(70, 124, 231, 255))
-                setStroke(dp(1), Color.argb(120, 124, 231, 255))
+                setColor(Color.argb(72, 124, 231, 255))
+                setStroke(dp(1), Color.argb(125, 124, 231, 255))
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
                 marginEnd = dp(6)
@@ -518,8 +734,8 @@ class TurboOverlayService : Service() {
             setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.argb(85, 248, 113, 113))
-                setStroke(dp(1), Color.argb(130, 248, 113, 113))
+                setColor(Color.argb(90, 248, 113, 113))
+                setStroke(dp(1), Color.argb(140, 248, 113, 113))
             }
             layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
                 marginStart = dp(6)
@@ -530,21 +746,24 @@ class TurboOverlayService : Service() {
         btnRow.addView(stopBtn)
         root.addView(btnRow)
 
-        val params = WindowManager.LayoutParams(
-            dp(260),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = (if (onRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-            x = dp(14)
-        }
-
         runCatching {
             windowManager.addView(root, params)
             panelView = root
             isPanelOpen = true
+        }
+    }
+
+    private fun launchInFreeform(pkg: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+        runCatching {
+            val opts = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                opts.launchBounds = Rect(dp(40), dp(120), dp(340), dp(560))
+            }
+            startActivity(intent, opts.toBundle())
+        }.onFailure {
+            runCatching { startActivity(intent) }
         }
     }
 
@@ -557,6 +776,26 @@ class TurboOverlayService : Service() {
             params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
         }
         runCatching { windowManager.updateViewLayout(handle, params) }
+    }
+
+    private fun makeSectionLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            setTextColor(Color.argb(140, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setPadding(dp(2), dp(2), 0, 0)
+        }
+    }
+
+    private fun makeSliderLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            setTextColor(Color.argb(180, 255, 255, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(2), dp(2), 0, 0)
+        }
     }
 
     private fun makeStatTile(label: String, initialValue: String, accent: Int): Pair<LinearLayout, TextView> {
@@ -589,13 +828,35 @@ class TurboOverlayService : Service() {
         return tile to valueView
     }
 
+    private fun makeAppPill(label: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.argb(48, 167, 139, 250))
+                setStroke(dp(1), Color.argb(95, 167, 139, 250))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun makeToggleChip(label: String, active: Boolean, onClick: () -> Unit): TextView {
         return TextView(this).apply {
             text = label
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            setPadding(dp(8), dp(7), dp(8), dp(7))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 setMargins(dp(2), 0, dp(2), 0)
             }
@@ -605,28 +866,41 @@ class TurboOverlayService : Service() {
     }
 
     private fun styleToggleChip(chip: TextView, active: Boolean) {
-        chip.setTextColor(if (active) Color.rgb(6, 12, 26) else Color.argb(215, 255, 255, 255))
+        chip.setTextColor(if (active) Color.rgb(6, 12, 26) else Color.argb(220, 255, 255, 255))
         chip.background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
             if (active) {
                 setColor(Color.rgb(124, 231, 255))
             } else {
-                setColor(Color.argb(35, 255, 255, 255))
+                setColor(Color.argb(38, 255, 255, 255))
                 setStroke(dp(1), Color.argb(65, 255, 255, 255))
             }
         }
     }
 
     private fun updateOverlayMetrics(snap: TelemetrySnapshot) {
-        pingText?.text = if (snap.pingMs >= 0) "${snap.pingMs} ms" else "— ms"
+        val pingStr = if (snap.pingMs >= 0) "${snap.pingMs} ms" else "— ms"
+        val tempStr = String.format("%.1f°C", snap.batteryTempC)
+        pingText?.text = pingStr
         ramText?.text = "${snap.ramPercent}%"
         speedText?.text = "↓${TelemetryMonitor.formatSpeed(snap.downloadBps)}"
-        tempText?.text = String.format("%.1f°C", snap.batteryTempC)
+        tempText?.text = tempStr
+        timerText?.text = formatElapsed(System.currentTimeMillis() - timerStartMs)
+        miniHudView?.text = "$pingStr  •  $tempStr  •  ${snap.ramPercent}%"
+    }
+
+    private fun formatElapsed(ms: Long): String {
+        val total = (ms / 1000L).coerceAtLeast(0L)
+        val h = total / 3600L
+        val m = (total % 3600L) / 60L
+        val s = total % 60L
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
     }
 
     private fun removePanel() {
         panelView?.let { runCatching { windowManager.removeView(it) } }
         panelView = null
+        timerText = null
         pingText = null
         speedText = null
         ramText = null
@@ -634,11 +908,13 @@ class TurboOverlayService : Service() {
         dndChip = null
         rotChip = null
         awakeChip = null
+        miniHudChip = null
         isPanelOpen = false
     }
 
     private fun removeOverlays() {
         removePanel()
+        removeMiniHud()
         handleView?.let { runCatching { windowManager.removeView(it) } }
         handleView = null
     }

@@ -36,32 +36,45 @@ import com.turbolyon.app.ui.components.GlassBackground
 import com.turbolyon.app.ui.components.GlassBottomDock
 import com.turbolyon.app.ui.screens.HomeScreen
 import com.turbolyon.app.ui.screens.MonitorScreen
+import com.turbolyon.app.ui.screens.OnboardingScreen
 import com.turbolyon.app.ui.screens.SettingsScreen
 import com.turbolyon.app.ui.theme.TurboLyonTheme
 
 class MainActivity : ComponentActivity() {
 
+    private var onPermissionResult: (() -> Unit)? = null
+
     private val notifPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            onPermissionResult?.invoke()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
         setContent {
             TurboLyonTheme {
-                TurboLyonRoot()
+                TurboLyonRoot(
+                    onRequestNotifications = { callback ->
+                        onPermissionResult = callback
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            callback()
+                        }
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TurboLyonRoot(vm: TurboViewModel = viewModel()) {
+private fun TurboLyonRoot(
+    onRequestNotifications: (() -> Unit) -> Unit,
+    vm: TurboViewModel = viewModel()
+) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -94,50 +107,62 @@ private fun TurboLyonRoot(vm: TurboViewModel = viewModel()) {
     )
 
     GlassBackground {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Crossfade(targetState = selectedTab, label = "tabCrossfade") { tab ->
-                when (tab) {
-                    0 -> HomeScreen(
-                        telemetry = telemetry,
-                        settings = settings,
-                        games = games,
-                        allApps = allApps,
-                        turboActive = turboActive,
-                        onToggleTurbo = vm::toggleManualTurbo,
-                        onSelectDefaultProfile = { profile ->
-                            vm.updateSettings { it.copy(defaultProfile = profile) }
-                        },
-                        onLaunchGame = vm::launchGame,
-                        onTogglePin = vm::togglePin,
-                        onOpenAppPicker = vm::loadAllAppsForPicker,
-                        onToggleCustomApp = vm::toggleCustomGame
-                    )
-                    1 -> MonitorScreen(
-                        telemetry = telemetry,
-                        pingHistory = pingHistory,
-                        speedHistory = speedHistory,
-                        tempHistory = tempHistory,
-                        sessions = sessions,
-                        onClearSessions = vm::clearSessions
-                    )
-                    else -> SettingsScreen(
-                        settings = settings,
-                        permissions = permissions,
-                        onUpdateSettings = vm::updateSettings
-                    )
+        if (!settings.onboardingDone) {
+            OnboardingScreen(
+                permissions = permissions,
+                onRequestNotifications = {
+                    onRequestNotifications { vm.refreshPermissions() }
+                },
+                onComplete = {
+                    vm.updateSettings { it.copy(onboardingDone = true) }
                 }
-            }
-
-            GlassBottomDock(
-                items = dockItems,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 14.dp)
-                    .fillMaxWidth()
             )
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Crossfade(targetState = selectedTab, label = "tabCrossfade") { tab ->
+                    when (tab) {
+                        0 -> HomeScreen(
+                            telemetry = telemetry,
+                            settings = settings,
+                            games = games,
+                            allApps = allApps,
+                            turboActive = turboActive,
+                            onToggleTurbo = vm::toggleManualTurbo,
+                            onSelectDefaultProfile = { profile ->
+                                vm.updateSettings { it.copy(defaultProfile = profile) }
+                            },
+                            onLaunchGame = vm::launchGame,
+                            onTogglePin = vm::togglePin,
+                            onOpenAppPicker = vm::loadAllAppsForPicker,
+                            onToggleCustomApp = vm::toggleCustomGame
+                        )
+                        1 -> MonitorScreen(
+                            telemetry = telemetry,
+                            pingHistory = pingHistory,
+                            speedHistory = speedHistory,
+                            tempHistory = tempHistory,
+                            sessions = sessions,
+                            onClearSessions = vm::clearSessions
+                        )
+                        else -> SettingsScreen(
+                            settings = settings,
+                            permissions = permissions,
+                            onUpdateSettings = vm::updateSettings
+                        )
+                    }
+                }
+
+                GlassBottomDock(
+                    items = dockItems,
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 24.dp, vertical = 14.dp)
+                        .fillMaxWidth()
+                )
+            }
         }
     }
 }

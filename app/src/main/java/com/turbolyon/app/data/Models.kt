@@ -54,11 +54,13 @@ data class TurboSettings(
     val overrideBrightness: Boolean = false,
     val gamingBrightness: Int = 180,
     val showFloatingHud: Boolean = true,
+    val showMiniHud: Boolean = false,
     val sidebarOnRight: Boolean = true,
     val hudOpacity: Float = 0.88f,
     val pollingIntervalSec: Int = 1,
     val pingHost: String = "1.1.1.1",
-    val defaultProfile: TurboProfile = TurboProfile.PERFORMANCE
+    val defaultProfile: TurboProfile = TurboProfile.PERFORMANCE,
+    val onboardingDone: Boolean = false
 )
 
 data class PermissionState(

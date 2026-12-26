@@ -99,6 +99,12 @@ fun SettingsScreen(
                         granted = permissions.usageAccess,
                         onClick = { PermissionUtils.openUsageAccessSettings(context) }
                     )
+                    PermissionRow(
+                        title = "Re-open Setup Wizard",
+                        subtitle = "Walk through all permissions again",
+                        granted = false,
+                        onClick = { onUpdateSettings { s -> s.copy(onboardingDone = false) } }
+                    )
                 }
             }
         }
@@ -113,6 +119,12 @@ fun SettingsScreen(
                         subtitle = "Show edge-swipe sidebar while playing",
                         checked = settings.showFloatingHud,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(showFloatingHud = it) } }
+                    )
+                    ToggleRow(
+                        title = "Pin Mini HUD Pill on Launch",
+                        subtitle = "Floating movable Ping • Temp • RAM pill",
+                        checked = settings.showMiniHud,
+                        onCheckedChange = { onUpdateSettings { s -> s.copy(showMiniHud = it) } }
                     )
                     ToggleRow(
                         title = "Sidebar on Right Edge",
