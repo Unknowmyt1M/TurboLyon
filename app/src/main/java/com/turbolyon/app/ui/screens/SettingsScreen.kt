@@ -1,5 +1,9 @@
 package com.turbolyon.app.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,23 +20,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.turbolyon.app.data.GameApp
 import com.turbolyon.app.data.PermissionState
 import com.turbolyon.app.data.TurboSettings
 import com.turbolyon.app.ui.components.GlassCard
@@ -40,13 +58,30 @@ import com.turbolyon.app.ui.components.GlassSwitch
 import com.turbolyon.app.ui.theme.GlassColors
 import com.turbolyon.app.util.PermissionUtils
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settings: TurboSettings,
     permissions: PermissionState,
+    allApps: List<GameApp>,
+    floatingDockPkgs: Set<String>,
+    openDockPickerOnStart: Boolean,
+    onConsumeOpenDockPicker: () -> Unit,
+    onLoadAllApps: () -> Unit,
+    onToggleDockApp: (String) -> Unit,
     onUpdateSettings: ((TurboSettings) -> TurboSettings) -> Unit
 ) {
     val context = LocalContext.current
+    var showDockPicker by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    LaunchedEffect(openDockPickerOnStart) {
+        if (openDockPickerOnStart) {
+            onLoadAllApps()
+            showDockPicker = true
+            onConsumeOpenDockPicker()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -98,6 +133,15 @@ fun SettingsScreen(
                         subtitle = "Optional — for automatic session detection",
                         granted = permissions.usageAccess,
                         onClick = { PermissionUtils.openUsageAccessSettings(context) }
+                    )
+                    PermissionRow(
+                        title = "Edit Floating Apps Strip",
+                        subtitle = "${floatingDockPkgs.size} installed apps pinned for side dock",
+                        granted = false,
+                        onClick = {
+                            onLoadAllApps()
+                            showDockPicker = true
+                        }
                     )
                     PermissionRow(
                         title = "Re-open Setup Wizard",
@@ -268,6 +312,123 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showDockPicker) {
+        val filtered = remember(allApps, searchQuery) {
+            if (searchQuery.isBlank()) allApps
+            else allApps.filter { it.label.contains(searchQuery, ignoreCase = true) }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showDockPicker = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Color(0xFF0D1428),
+            contentColor = GlassColors.TextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = "Floating Apps Strip",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GlassColors.TextPrimary
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Pick installed apps to pin in the vertical Game Turbo side strip.",
+                    fontSize = 12.5.sp,
+                    color = GlassColors.TextSecondary
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search installed apps…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                LazyColumn(
+                    modifier = Modifier.height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filtered, key = { it.packageName }) { appItem ->
+                        val pinned = appItem.packageName in floatingDockPkgs
+                        GlassCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = 12.dp,
+                            onClick = { onToggleDockApp(appItem.packageName) }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                DockAppIcon(appItem.icon, appItem.label)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = appItem.label,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = GlassColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = appItem.packageName,
+                                        fontSize = 11.sp,
+                                        color = GlassColors.TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (pinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Pinned",
+                                        tint = GlassColors.AccentCyan,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockAppIcon(drawable: Drawable?, contentDescription: String) {
+    val bmp = remember(drawable) {
+        drawable?.let {
+            val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
+            val c = Canvas(b)
+            it.setBounds(0, 0, c.width, c.height)
+            it.draw(c)
+            b
+        }
+    }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = contentDescription,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(GlassColors.GlassFillStrong)
+        )
     }
 }
 

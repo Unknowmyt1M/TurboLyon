@@ -48,6 +48,9 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
     private val _allApps = MutableStateFlow<List<GameApp>>(emptyList())
     val allApps: StateFlow<List<GameApp>> = _allApps.asStateFlow()
 
+    private val _floatingDockPkgs = MutableStateFlow(prefs.getFloatingApps())
+    val floatingDockPkgs: StateFlow<Set<String>> = _floatingDockPkgs.asStateFlow()
+
     private val _permissions = MutableStateFlow(PermissionUtils.checkAll(application))
     val permissions: StateFlow<PermissionState> = _permissions.asStateFlow()
 
@@ -100,6 +103,11 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
         prefs.toggleCustomGame(packageName)
         refreshGames()
         loadAllAppsForPicker()
+    }
+
+    fun toggleFloatingDockApp(packageName: String) {
+        prefs.toggleFloatingApp(packageName)
+        _floatingDockPkgs.value = prefs.getFloatingApps()
     }
 
     fun togglePin(packageName: String) {

@@ -43,6 +43,7 @@ import com.turbolyon.app.ui.theme.TurboLyonTheme
 class MainActivity : ComponentActivity() {
 
     private var onPermissionResult: (() -> Unit)? = null
+    private var openDockPickerRequested = androidx.compose.runtime.mutableStateOf(false)
 
     private val notifPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -52,10 +53,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(EXTRA_OPEN_DOCK_PICKER, false) == true) {
+            openDockPickerRequested.value = true
+        }
 
         setContent {
             TurboLyonTheme {
                 TurboLyonRoot(
+                    openDockPickerFlag = openDockPickerRequested.value,
+                    onConsumeOpenDockPicker = { openDockPickerRequested.value = false },
                     onRequestNotifications = { callback ->
                         onPermissionResult = callback
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -68,10 +74,23 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_DOCK_PICKER, false)) {
+            openDockPickerRequested.value = true
+        }
+    }
+
+    companion object {
+        const val EXTRA_OPEN_DOCK_PICKER = "extra_open_dock_picker"
+    }
 }
 
 @Composable
 private fun TurboLyonRoot(
+    openDockPickerFlag: Boolean,
+    onConsumeOpenDockPicker: () -> Unit,
     onRequestNotifications: (() -> Unit) -> Unit,
     vm: TurboViewModel = viewModel()
 ) {
@@ -95,10 +114,17 @@ private fun TurboLyonRoot(
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val games by vm.games.collectAsStateWithLifecycle()
     val allApps by vm.allApps.collectAsStateWithLifecycle()
+    val floatingDockPkgs by vm.floatingDockPkgs.collectAsStateWithLifecycle()
     val permissions by vm.permissions.collectAsStateWithLifecycle()
     val turboActive by vm.turboActive.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    androidx.compose.runtime.LaunchedEffect(openDockPickerFlag) {
+        if (openDockPickerFlag) {
+            selectedTab = 2
+        }
+    }
 
     val dockItems = listOf(
         Triple("Hub", Icons.Rounded.Home, 0),
@@ -147,6 +173,12 @@ private fun TurboLyonRoot(
                         else -> SettingsScreen(
                             settings = settings,
                             permissions = permissions,
+                            allApps = allApps,
+                            floatingDockPkgs = floatingDockPkgs,
+                            openDockPickerOnStart = openDockPickerFlag,
+                            onConsumeOpenDockPicker = onConsumeOpenDockPicker,
+                            onLoadAllApps = vm::loadAllAppsForPicker,
+                            onToggleDockApp = vm::toggleFloatingDockApp,
                             onUpdateSettings = vm::updateSettings
                         )
                     }

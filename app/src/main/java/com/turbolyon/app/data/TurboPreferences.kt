@@ -74,6 +74,17 @@ class TurboPreferences(context: Context) {
         prefs.edit().putString(KEY_FLOATING_NOTE, text).apply()
     }
 
+    fun getFloatingApps(): Set<String> =
+        prefs.getStringSet(KEY_FLOATING_APPS, null)?.toSet() ?: DEFAULT_FLOATING_APPS
+
+    fun toggleFloatingApp(packageName: String) {
+        val current = getFloatingApps().toMutableSet()
+        if (!current.add(packageName)) {
+            current.remove(packageName)
+        }
+        prefs.edit().putStringSet(KEY_FLOATING_APPS, current).apply()
+    }
+
     private fun loadSettings(): TurboSettings {
         val profileRaw = prefs.getString("default_profile", TurboProfile.PERFORMANCE.name)
         val profile = runCatching { TurboProfile.valueOf(profileRaw ?: "") }
@@ -165,5 +176,14 @@ class TurboPreferences(context: Context) {
         private const val KEY_GAME_PROFILE_PREFIX = "profile_"
         private const val KEY_SESSIONS = "gaming_sessions"
         private const val KEY_FLOATING_NOTE = "floating_note_text"
+        private const val KEY_FLOATING_APPS = "floating_dock_apps"
+
+        val DEFAULT_FLOATING_APPS = setOf(
+            "com.whatsapp",
+            "com.discord",
+            "org.telegram.messenger",
+            "com.google.android.youtube",
+            "com.android.chrome"
+        )
     }
 }
