@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Turbo Lyon</string>
+    <string name="overlay_channel_name">Turbo Lyon Active Session</string>
+    <string name="overlay_channel_desc">Shows live performance controls and keeps the floating Game Bar active while playing.</string>
+</resources>
