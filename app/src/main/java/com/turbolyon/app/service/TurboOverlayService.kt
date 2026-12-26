@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -43,13 +44,15 @@ import com.turbolyon.app.data.TelemetryMonitor
 import com.turbolyon.app.data.TelemetrySnapshot
 import com.turbolyon.app.data.TurboProfile
 import com.turbolyon.app.util.PermissionUtils
+import com.turbolyon.app.util.SystemSettingsManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.abs
@@ -57,7 +60,7 @@ import kotlin.math.abs
 class TurboOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var monitorJob: Job? = null
+    private var collectJob: Job? = null
     private lateinit var windowManager: WindowManager
     private lateinit var notificationManager: NotificationManager
     private lateinit var audioManager: AudioManager
@@ -70,6 +73,7 @@ class TurboOverlayService : Service() {
     private var isPanelOpen = false
     private var miniHudActive = false
     private var sideBarMode: String? = null // "bright" or "vol"
+    private var boostResetRunnable: Runnable? = null
 
     // Saved panel position during session
     private var panelX = 0
@@ -100,12 +104,7 @@ class TurboOverlayService : Service() {
     private var peakTempC: Float = 0f
     private var pingSum: Long = 0L
     private var pingCount: Int = 0
-
-    // Saved original system settings
-    private var savedDndFilter: Int? = null
-    private var savedAutoRotate: Int? = null
-    private var savedBrightnessMode: Int? = null
-    private var savedBrightness: Int? = null
+    private var sessionRecorded = false
 
     private var dndActive = false
     private var rotLocked = false
@@ -117,7 +116,7 @@ class TurboOverlayService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        miniApps = FloatingMiniApps(this, windowManager, app.preferences)
+        miniApps = FloatingMiniApps(applicationContext, windowManager, app.preferences)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -137,48 +136,82 @@ class TurboOverlayService : Service() {
             )
         }.getOrDefault(settings.defaultProfile)
 
-        sessionStartMs = System.currentTimeMillis()
-        timerStartMs = sessionStartMs
-        peakTempC = 0f
-        pingSum = 0L
-        pingCount = 0
+        if (!isRunning) {
+            sessionStartMs = System.currentTimeMillis()
+            timerStartMs = sessionStartMs
+            peakTempC = 0f
+            pingSum = 0L
+            pingCount = 0
+            sessionRecorded = false
+        }
         miniHudActive = settings.showMiniHud
 
         startForeground(NOTIFICATION_ID, buildNotification("Starting…"))
-        applyGamingProfile()
+        val applied = SystemSettingsManager.applyForProfile(
+            context = this,
+            prefs = app.preferences,
+            settings = settings,
+            profile = activeProfile
+        )
+        dndActive = applied.dndApplied
+        rotLocked = applied.rotationLocked
+        awakeActive = settings.keepScreenAwake
 
         if (settings.showFloatingHud && Settings.canDrawOverlays(this)) {
-            showEdgeHandle()
-            if (miniHudActive) showMiniHud()
+            if (handleView == null) showEdgeHandle()
+            if (miniHudActive && miniHudView == null) showMiniHud()
+        } else if (!Settings.canDrawOverlays(this)) {
+            removeOverlaysImmediate()
+            miniApps.closeAll()
         }
 
-        startTelemetryLoop()
+        startObservingTelemetry()
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        clampOverlayToScreen(groupView) { x, y ->
+            panelX = x
+            panelY = y
+        }
+        clampOverlayToScreen(miniHudView)
+        miniApps.onConfigurationChanged()
+    }
+
     override fun onDestroy() {
-        monitorJob?.cancel()
+        val app = application as TurboLyonApp
+        collectJob?.cancel()
+        collectJob = null
+        app.telemetryMonitor.release(CONSUMER_ID)
+        clearPendingCallbacks()
         miniApps.closeAll()
         removeOverlaysImmediate()
-        restoreSystemSettings()
-        recordCurrentSession()
+        SystemSettingsManager.restorePending(this, app.preferences)
+        recordCurrentSessionOnce()
         scope.cancel()
-        isRunning = false
+        setRunning(false)
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startTelemetryLoop() {
-        isRunning = true
-        monitorJob?.cancel()
+    private fun startObservingTelemetry() {
         val app = application as TurboLyonApp
-        monitorJob = scope.launch {
-            while (isActive) {
-                val settings = app.preferences.settings.value
-                val snap = app.telemetryMonitor.sample(settings.pingHost)
+        setRunning(true)
+        app.telemetryMonitor.acquire(CONSUMER_ID)
+
+        if (collectJob?.isActive == true) return
+        collectJob = scope.launch {
+            app.telemetryMonitor.snapshot.collect { snap ->
+                // Gracefully tear down overlays if user revoked permission while running
+                if (!Settings.canDrawOverlays(this@TurboOverlayService) &&
+                    (handleView != null || groupView != null || miniHudView != null || sideBarView != null)
+                ) {
+                    miniApps.closeAll()
+                    removeOverlaysImmediate()
+                }
                 processTelemetry(snap)
-                delay(settings.pollingIntervalSec * 1000L)
             }
         }
     }
@@ -190,95 +223,16 @@ class TurboOverlayService : Service() {
             pingCount++
         }
         updateOverlayMetrics(snap)
-        val summary = buildString {
-            append(if (snap.pingMs >= 0) "${snap.pingMs} ms" else "— ms")
-            append("  •  ↓${TelemetryMonitor.formatSpeed(snap.downloadBps)}")
-            append("  •  ${String.format("%.1f°C", snap.batteryTempC)}")
-        }
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(summary))
+        val latencyText = if (snap.pingMs >= 0) "${snap.pingMs} ms TCP" else snap.latencyStatus.label
+        val summary = "$latencyText  •  ↓${TelemetryMonitor.formatSpeed(snap.downloadBps)}  •  ${String.format("%.1f°C", snap.batteryTempC)}"
+        runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification(summary)) }
     }
 
-    private fun applyGamingProfile() {
-        val settings = (application as TurboLyonApp).preferences.settings.value
-        val shouldDnd = settings.autoDnd && activeProfile != TurboProfile.BALANCED
-        val shouldLockRot = settings.lockRotation && activeProfile != TurboProfile.BALANCED
-        awakeActive = settings.keepScreenAwake
-
-        if (shouldDnd && PermissionUtils.hasDndAccess(this)) {
-            savedDndFilter = notificationManager.currentInterruptionFilter
-            runCatching {
-                notificationManager.setInterruptionFilter(
-                    NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                )
-                dndActive = true
-            }
-        }
-
-        if (PermissionUtils.checkAll(this).writeSettings) {
-            if (shouldLockRot) {
-                savedAutoRotate = runCatching {
-                    Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION)
-                }.getOrNull()
-                runCatching {
-                    Settings.System.putInt(
-                        contentResolver,
-                        Settings.System.ACCELEROMETER_ROTATION,
-                        0
-                    )
-                    rotLocked = true
-                }
-            }
-            if (settings.overrideBrightness) {
-                savedBrightnessMode = runCatching {
-                    Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
-                }.getOrNull()
-                savedBrightness = runCatching {
-                    Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
-                }.getOrNull()
-                runCatching {
-                    Settings.System.putInt(
-                        contentResolver,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-                    )
-                    Settings.System.putInt(
-                        contentResolver,
-                        Settings.System.SCREEN_BRIGHTNESS,
-                        settings.gamingBrightness.coerceIn(20, 255)
-                    )
-                }
-            }
-        }
-    }
-
-    private fun restoreSystemSettings() {
-        savedDndFilter?.let { prev ->
-            if (PermissionUtils.hasDndAccess(this)) {
-                runCatching { notificationManager.setInterruptionFilter(prev) }
-            }
-        }
-        if (PermissionUtils.checkAll(this).writeSettings) {
-            savedAutoRotate?.let { prev ->
-                runCatching {
-                    Settings.System.putInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, prev)
-                }
-            }
-            savedBrightnessMode?.let { prev ->
-                runCatching {
-                    Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, prev)
-                }
-            }
-            savedBrightness?.let { prev ->
-                runCatching {
-                    Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, prev)
-                }
-            }
-        }
-    }
-
-    private fun recordCurrentSession() {
+    private fun recordCurrentSessionOnce() {
+        if (sessionRecorded || sessionStartMs <= 0L) return
         val duration = System.currentTimeMillis() - sessionStartMs
         if (duration < 5_000L) return
+        sessionRecorded = true
         val avgPing = if (pingCount > 0) (pingSum / pingCount).toInt() else -1
         val session = GamingSession(
             id = UUID.randomUUID().toString(),
@@ -293,9 +247,39 @@ class TurboOverlayService : Service() {
         (application as TurboLyonApp).preferences.recordSession(session)
     }
 
+    private fun safeAddView(view: View, params: WindowManager.LayoutParams): Boolean {
+        if (!Settings.canDrawOverlays(this)) return false
+        return runCatching {
+            windowManager.addView(view, params)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun safeRemoveView(view: View?) {
+        val v = view ?: return
+        runCatching {
+            if (v.isAttachedToWindow) {
+                windowManager.removeView(v)
+            }
+        }
+    }
+
+    private fun clampOverlayToScreen(view: View?, onClamped: ((Int, Int) -> Unit)? = null) {
+        val v = view ?: return
+        if (!v.isAttachedToWindow) return
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val dm = resources.displayMetrics
+        val maxX = (dm.widthPixels - v.width.coerceAtLeast(dp(100))).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - v.height.coerceAtLeast(dp(80))).coerceAtLeast(0)
+        lp.x = lp.x.coerceIn(0, maxX)
+        lp.y = lp.y.coerceIn(0, maxY)
+        onClamped?.invoke(lp.x, lp.y)
+        runCatching { windowManager.updateViewLayout(v, lp) }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun showEdgeHandle() {
-        if (handleView != null) return
+        if (handleView != null || !Settings.canDrawOverlays(this)) return
         val settings = (application as TurboLyonApp).preferences.settings.value
         val onRight = settings.sidebarOnRight
 
@@ -339,8 +323,11 @@ class TurboOverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dy) > dp(6)) moved = true
-                    params.y = (initialY + dy).coerceAtLeast(dp(24))
-                    runCatching { windowManager.updateViewLayout(handle, params) }
+                    val maxY = (resources.displayMetrics.heightPixels - dp(100)).coerceAtLeast(dp(24))
+                    params.y = (initialY + dy).coerceIn(dp(24), maxY)
+                    if (handle.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(handle, params) }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -353,8 +340,7 @@ class TurboOverlayService : Service() {
             }
         }
 
-        runCatching {
-            windowManager.addView(handle, params)
+        if (safeAddView(handle, params)) {
             handleView = handle
             handle.animate().alpha(0.9f).setDuration(260).setInterpolator(DecelerateInterpolator()).start()
         }
@@ -364,13 +350,9 @@ class TurboOverlayService : Service() {
         if (isPanelOpen) closePanelAnimated() else showTwoColumnGameTurbo()
     }
 
-    /**
-     * Exact two-column MIUI / HyperOS Game Turbo × Glass UI layout:
-     *   [ Slim Vertical Installed-Apps Strip ]  [ Main Frosted-Glass Turbo Lyon Panel ]
-     */
     @SuppressLint("ClickableViewAccessibility")
     private fun showTwoColumnGameTurbo() {
-        if (groupView != null) return
+        if (groupView != null || !Settings.canDrawOverlays(this)) return
         val app = application as TurboLyonApp
         val settings = app.preferences.settings.value
         val onRight = settings.sidebarOnRight
@@ -391,10 +373,7 @@ class TurboOverlayService : Service() {
             translationX = if (onRight) dp(28).toFloat() else -dp(28).toFloat()
         }
 
-        // COLUMN 1: Detached Slim Vertical Installed-Apps Strip
         val appStrip = buildVerticalAppStrip(alphaInt)
-
-        // COLUMN 2: Main Frosted-Glass Turbo Lyon Panel
         val mainPanel = buildMainGlassPanel(alphaInt, group)
 
         if (onRight) {
@@ -420,15 +399,13 @@ class TurboOverlayService : Service() {
             y = panelY
         }
 
-        // Save params onto group for drag updates
         group.tag = params
 
-        runCatching {
-            windowManager.addView(group, params)
+        if (safeAddView(group, params)) {
             groupView = group
             isPanelOpen = true
+            updateOverlayMetrics(app.telemetryMonitor.snapshot.value)
 
-            // Smooth spring-in transition
             group.animate()
                 .alpha(1f)
                 .scaleX(1f)
@@ -493,7 +470,6 @@ class TurboOverlayService : Service() {
         scroll.addView(iconList)
         stripShell.addView(scroll)
 
-        // Crisp '+' vector icon button to edit pinned apps in Turbo Lyon
         val addBtn = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                 topMargin = dp(6)
@@ -592,18 +568,19 @@ class TurboOverlayService : Service() {
             val lp = group.tag as? WindowManager.LayoutParams ?: return@setOnTouchListener false
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    sx = lp.x
-                    sy = lp.y
-                    tx = event.rawX
-                    ty = event.rawY
-                    true
+                    sx = lp.x; sy = lp.y; tx = event.rawX; ty = event.rawY; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    lp.x = sx + (event.rawX - tx).toInt()
-                    lp.y = sy + (event.rawY - ty).toInt()
+                    val dm = resources.displayMetrics
+                    val maxX = (dm.widthPixels - group.width.coerceAtLeast(dp(160))).coerceAtLeast(0)
+                    val maxY = (dm.heightPixels - group.height.coerceAtLeast(dp(160))).coerceAtLeast(0)
+                    lp.x = (sx + (event.rawX - tx).toInt()).coerceIn(0, maxX)
+                    lp.y = (sy + (event.rawY - ty).toInt()).coerceIn(0, maxY)
                     panelX = lp.x
                     panelY = lp.y
-                    runCatching { windowManager.updateViewLayout(group, lp) }
+                    if (group.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(group, lp) }
+                    }
                     true
                 }
                 else -> false
@@ -611,7 +588,7 @@ class TurboOverlayService : Service() {
         }
         panel.addView(header)
 
-        // 2. Top Performance Split Box (matches MIUI / HyperOS Game Turbo reference!)
+        // 2. Top Performance Split Box
         val topBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -649,7 +626,7 @@ class TurboOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val heroTitle = TextView(this).apply {
-            text = "Turbo status"
+            text = activeProfile.label
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -658,7 +635,7 @@ class TurboOverlayService : Service() {
         pingText = TextView(this).apply {
             text = "— ms"
             setTextColor(Color.rgb(124, 231, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         heroTop.addView(heroTitle)
@@ -666,12 +643,12 @@ class TurboOverlayService : Service() {
         rightHero.addView(heroTop)
 
         rightHero.addView(makeStatusLine("Auto-DND focus active", Color.rgb(124, 231, 255)))
-        rightHero.addView(makeStatusLine("Rotation & awake profile", Color.rgb(94, 234, 212)))
+        rightHero.addView(makeStatusLine("TCP latency (not ICMP)", Color.rgb(94, 234, 212)))
         speedLineText = makeStatusLine("Speed ↓0 KB/s", Color.rgb(167, 139, 250))
         rightHero.addView(speedLineText)
 
         boostBtn = TextView(this).apply {
-            text = "Refresh Boost"
+            text = "Refresh Telemetry"
             gravity = Gravity.CENTER
             setTextColor(Color.rgb(5, 17, 32))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
@@ -692,12 +669,12 @@ class TurboOverlayService : Service() {
             setOnClickListener { v ->
                 animatePress(v) {
                     val app = application as TurboLyonApp
-                    scope.launch {
-                        val snap = app.telemetryMonitor.sample(app.preferences.settings.value.pingHost)
-                        processTelemetry(snap)
-                    }
+                    scope.launch { app.telemetryMonitor.refreshNow() }
                     text = "Refreshed"
-                    postDelayed({ boostBtn?.text = "Refresh Boost" }, 1100)
+                    boostResetRunnable?.let { removeCallbacks(it) }
+                    val r = Runnable { boostBtn?.text = "Refresh Telemetry" }
+                    boostResetRunnable = r
+                    postDelayed(r, 1100)
                 }
             }
         }
@@ -707,7 +684,7 @@ class TurboOverlayService : Service() {
         topBox.addView(rightHero)
         panel.addView(topBox)
 
-        // 3. Middle 4-Column Crisp Icon Tools Grid (Zero emojis!)
+        // 3. Middle 4-Column Crisp Icon Tools Grid
         val gridBox = GridLayout(this).apply {
             columnCount = 4
             rowCount = 3
@@ -733,8 +710,16 @@ class TurboOverlayService : Service() {
                 } else {
                     NotificationManager.INTERRUPTION_FILTER_ALL
                 }
-                runCatching { notificationManager.setInterruptionFilter(filter) }
-                styleIconGridTile(dndTile!!, dndActive)
+                val ok = runCatching {
+                    notificationManager.setInterruptionFilter(filter)
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    SystemSettingsManager.markUserAdjustedDnd((application as TurboLyonApp).preferences)
+                    dndTile?.let { styleIconGridTile(it, dndActive) }
+                } else {
+                    dndActive = !dndActive
+                }
             } else {
                 PermissionUtils.openDndSettings(this)
             }
@@ -742,21 +727,26 @@ class TurboOverlayService : Service() {
         rotTile = makeIconGridTile(R.drawable.ic_gt_rotate, "Rotate", rotLocked) {
             if (PermissionUtils.checkAll(this).writeSettings) {
                 rotLocked = !rotLocked
-                runCatching {
+                val ok = runCatching {
                     Settings.System.putInt(
                         contentResolver,
                         Settings.System.ACCELEROMETER_ROTATION,
                         if (rotLocked) 0 else 1
                     )
+                }.getOrDefault(false)
+                if (ok) {
+                    SystemSettingsManager.markUserAdjustedRotation((application as TurboLyonApp).preferences)
+                    rotTile?.let { styleIconGridTile(it, rotLocked) }
+                } else {
+                    rotLocked = !rotLocked
                 }
-                styleIconGridTile(rotTile!!, rotLocked)
             } else {
                 PermissionUtils.openWriteSettings(this)
             }
         }
         awakeTile = makeIconGridTile(R.drawable.ic_gt_awake, "Awake", awakeActive) {
             awakeActive = !awakeActive
-            styleIconGridTile(awakeTile!!, awakeActive)
+            awakeTile?.let { styleIconGridTile(it, awakeActive) }
             refreshHandleFlags()
         }
         brightTile = makeIconGridTile(R.drawable.ic_gt_bright, "Bright", sideBarMode == "bright") {
@@ -764,7 +754,7 @@ class TurboOverlayService : Service() {
         }
         hudTile = makeIconGridTile(R.drawable.ic_gt_hud, "HUD", miniHudActive) {
             miniHudActive = !miniHudActive
-            styleIconGridTile(hudTile!!, miniHudActive)
+            hudTile?.let { styleIconGridTile(it, miniHudActive) }
             if (miniHudActive) showMiniHud() else removeMiniHud()
         }
         volTile = makeIconGridTile(R.drawable.ic_gt_volume, "Vol", sideBarMode == "vol") {
@@ -804,7 +794,7 @@ class TurboOverlayService : Service() {
 
         panel.addView(gridBox)
 
-        // 4. Bottom 2 Big Hero Cards (matches MIUI / HyperOS Game Turbo reference!)
+        // 4. Bottom 2 Big Hero Cards
         val bottomRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -837,7 +827,9 @@ class TurboOverlayService : Service() {
     }
 
     private fun showVerticalSideBar(mode: String) {
-        val settings = (application as TurboLyonApp).preferences.settings.value
+        if (sideBarView != null || !Settings.canDrawOverlays(this)) return
+        val app = application as TurboLyonApp
+        val settings = app.preferences.settings.value
         val onRight = settings.sidebarOnRight
         val alphaInt = (settings.hudOpacity * 228).toInt().coerceIn(140, 245)
 
@@ -880,7 +872,6 @@ class TurboOverlayService : Service() {
         }
         valueLabel.text = "${(curVal * 100 / maxVal)}%"
 
-        // Vertical rotated SeekBar inside container
         val sliderHolder = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(180))
         }
@@ -895,7 +886,7 @@ class TurboOverlayService : Service() {
                     if (!fromUser) return
                     if (isBright) {
                         if (PermissionUtils.checkAll(this@TurboOverlayService).writeSettings) {
-                            runCatching {
+                            val ok = runCatching {
                                 Settings.System.putInt(
                                     contentResolver,
                                     Settings.System.SCREEN_BRIGHTNESS_MODE,
@@ -906,6 +897,9 @@ class TurboOverlayService : Service() {
                                     Settings.System.SCREEN_BRIGHTNESS,
                                     value.coerceIn(10, 255)
                                 )
+                            }.getOrDefault(false)
+                            if (ok) {
+                                SystemSettingsManager.markUserAdjustedBrightness(app.preferences)
                             }
                         } else {
                             PermissionUtils.openWriteSettings(this@TurboOverlayService)
@@ -937,8 +931,7 @@ class TurboOverlayService : Service() {
             x = dp(18)
         }
 
-        runCatching {
-            windowManager.addView(pill, params)
+        if (safeAddView(pill, params)) {
             sideBarView = pill
             pill.animate()
                 .alpha(1f)
@@ -956,22 +949,22 @@ class TurboOverlayService : Service() {
         val v = sideBarView ?: return
         sideBarView = null
         if (immediate) {
-            runCatching { windowManager.removeView(v) }
+            safeRemoveView(v)
         } else {
             v.animate()
                 .alpha(0f)
                 .setDuration(150)
-                .withEndAction { runCatching { windowManager.removeView(v) } }
+                .withEndAction { safeRemoveView(v) }
                 .start()
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showMiniHud() {
-        if (miniHudView != null) return
+        if (miniHudView != null || !Settings.canDrawOverlays(this)) return
         val settings = (application as TurboLyonApp).preferences.settings.value
         val pill = TextView(this).apply {
-            text = "— ms  |  —°C  |  —%"
+            text = "— ms TCP  |  —°C  |  —%"
             setTextColor(Color.rgb(124, 231, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -1009,17 +1002,21 @@ class TurboOverlayService : Service() {
                     sx = params.x; sy = params.y; tx = event.rawX; ty = event.rawY; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = sx + (event.rawX - tx).toInt()
-                    params.y = sy + (event.rawY - ty).toInt()
-                    runCatching { windowManager.updateViewLayout(pill, params) }
+                    val dm = resources.displayMetrics
+                    val maxX = (dm.widthPixels - pill.width.coerceAtLeast(dp(120))).coerceAtLeast(0)
+                    val maxY = (dm.heightPixels - pill.height.coerceAtLeast(dp(40))).coerceAtLeast(0)
+                    params.x = (sx + (event.rawX - tx).toInt()).coerceIn(0, maxX)
+                    params.y = (sy + (event.rawY - ty).toInt()).coerceIn(0, maxY)
+                    if (pill.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(pill, params) }
+                    }
                     true
                 }
                 else -> false
             }
         }
 
-        runCatching {
-            windowManager.addView(pill, params)
+        if (safeAddView(pill, params)) {
             miniHudView = pill
             pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200)
                 .setInterpolator(OvershootInterpolator(1.0f)).start()
@@ -1030,7 +1027,7 @@ class TurboOverlayService : Service() {
         val v = miniHudView ?: return
         miniHudView = null
         v.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(150)
-            .withEndAction { runCatching { windowManager.removeView(v) } }.start()
+            .withEndAction { safeRemoveView(v) }.start()
     }
 
     private fun makeMiniStatCard(
@@ -1076,8 +1073,10 @@ class TurboOverlayService : Service() {
             setTextColor(Color.argb(200, 226, 232, 240))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(0, dp(3), 0, 0)
-            // Subtle dot tint effect via shadow
-            setShadowLayer(4f, 0f, 0f, Color.argb(60, Color.red(dotColor), Color.green(dotColor), Color.blue(dotColor)))
+            setShadowLayer(
+                4f, 0f, 0f,
+                Color.argb(60, Color.red(dotColor), Color.green(dotColor), Color.blue(dotColor))
+            )
         }
     }
 
@@ -1190,11 +1189,33 @@ class TurboOverlayService : Service() {
             .start()
     }
 
+    private fun clearPendingCallbacks() {
+        boostResetRunnable?.let { r -> boostBtn?.removeCallbacks(r) }
+        boostResetRunnable = null
+    }
+
+    private fun clearPanelViewRefs() {
+        clearPendingCallbacks()
+        timerText = null
+        pingText = null
+        speedLineText = null
+        ramValText = null
+        tempValText = null
+        boostBtn = null
+        dndTile = null
+        rotTile = null
+        awakeTile = null
+        brightTile = null
+        hudTile = null
+        volTile = null
+    }
+
     private fun closePanelAnimated() {
         removeVerticalSideBar()
         val g = groupView ?: return
         groupView = null
         isPanelOpen = false
+        clearPanelViewRefs()
         val onRight = (application as TurboLyonApp).preferences.settings.value.sidebarOnRight
         g.animate()
             .alpha(0f)
@@ -1203,34 +1224,16 @@ class TurboOverlayService : Service() {
             .translationX(if (onRight) dp(24).toFloat() else -dp(24).toFloat())
             .setDuration(170)
             .setInterpolator(AccelerateInterpolator())
-            .withEndAction {
-                runCatching { windowManager.removeView(g) }
-                timerText = null
-                pingText = null
-                speedLineText = null
-                ramValText = null
-                tempValText = null
-                boostBtn = null
-                dndTile = null
-                rotTile = null
-                awakeTile = null
-                brightTile = null
-                hudTile = null
-                volTile = null
-            }
+            .withEndAction { safeRemoveView(g) }
             .start()
     }
 
     private fun removeOverlaysImmediate() {
-        sideBarView?.let { runCatching { windowManager.removeView(it) } }
-        sideBarView = null
-        sideBarMode = null
-        groupView?.let { runCatching { windowManager.removeView(it) } }
-        groupView = null
-        miniHudView?.let { runCatching { windowManager.removeView(it) } }
-        miniHudView = null
-        handleView?.let { runCatching { windowManager.removeView(it) } }
-        handleView = null
+        clearPanelViewRefs()
+        val sb = sideBarView; sideBarView = null; sideBarMode = null; safeRemoveView(sb)
+        val g = groupView; groupView = null; safeRemoveView(g)
+        val mh = miniHudView; miniHudView = null; safeRemoveView(mh)
+        val h = handleView; handleView = null; safeRemoveView(h)
         isPanelOpen = false
     }
 
@@ -1250,6 +1253,7 @@ class TurboOverlayService : Service() {
 
     private fun refreshHandleFlags() {
         val handle = handleView ?: return
+        if (!handle.isAttachedToWindow) return
         val params = handle.layoutParams as? WindowManager.LayoutParams ?: return
         params.flags = if (awakeActive) {
             params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
@@ -1260,14 +1264,14 @@ class TurboOverlayService : Service() {
     }
 
     private fun updateOverlayMetrics(snap: TelemetrySnapshot) {
-        val pingStr = if (snap.pingMs >= 0) "${snap.pingMs} ms" else "— ms"
+        val latencyStr = if (snap.pingMs >= 0) "${snap.pingMs} ms" else snap.latencyStatus.label
         val tempStr = String.format("%.1f°", snap.batteryTempC)
-        pingText?.text = pingStr
+        pingText?.text = latencyStr
         ramValText?.text = "${snap.ramPercent}%"
         tempValText?.text = tempStr
         speedLineText?.text = "●  Speed ↓${TelemetryMonitor.formatSpeed(snap.downloadBps)}"
         timerText?.text = formatElapsed(System.currentTimeMillis() - timerStartMs)
-        miniHudView?.text = "$pingStr  |  ${String.format("%.1f°C", snap.batteryTempC)}  |  ${snap.ramPercent}%"
+        miniHudView?.text = "$latencyStr  |  ${String.format("%.1f°C", snap.batteryTempC)}  |  ${snap.ramPercent}%"
     }
 
     private fun formatElapsed(ms: Long): String {
@@ -1309,10 +1313,19 @@ class TurboOverlayService : Service() {
         const val EXTRA_GAME_NAME = "extra_game_name"
         const val EXTRA_PROFILE = "extra_profile"
         private const val NOTIFICATION_ID = 7001
+        private const val CONSUMER_ID = "turbo_overlay_service"
+
+        private val _isRunningFlow = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
 
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        private fun setRunning(running: Boolean) {
+            isRunning = running
+            _isRunningFlow.value = running
+        }
 
         fun start(context: Context, packageName: String, gameName: String, profile: TurboProfile) {
             val intent = Intent(context, TurboOverlayService::class.java).apply {

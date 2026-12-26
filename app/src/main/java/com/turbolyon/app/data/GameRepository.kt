@@ -26,6 +26,9 @@ class GameRepository(
             .distinct()
             .filter { it != selfPkg }
 
+        // Clean up stale profile/pin/custom entries for uninstalled games
+        prefs.pruneUninstalledApps(launchable.toSet())
+
         launchable.mapNotNull { pkg ->
             val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
                 ?: return@mapNotNull null

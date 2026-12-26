@@ -7,6 +7,8 @@ import android.os.Build
 import com.turbolyon.app.data.GameRepository
 import com.turbolyon.app.data.TelemetryMonitor
 import com.turbolyon.app.data.TurboPreferences
+import com.turbolyon.app.service.TurboOverlayService
+import com.turbolyon.app.util.SystemSettingsManager
 
 class TurboLyonApp : Application() {
 
@@ -23,8 +25,13 @@ class TurboLyonApp : Application() {
         super.onCreate()
         preferences = TurboPreferences(this)
         gameRepository = GameRepository(this, preferences)
-        telemetryMonitor = TelemetryMonitor(this)
+        telemetryMonitor = TelemetryMonitor(this, preferences)
         createNotificationChannels()
+
+        // Recover any system setting changes left behind if the process was killed
+        if (!TurboOverlayService.isRunning) {
+            SystemSettingsManager.restorePending(this, preferences)
+        }
     }
 
     private fun createNotificationChannels() {

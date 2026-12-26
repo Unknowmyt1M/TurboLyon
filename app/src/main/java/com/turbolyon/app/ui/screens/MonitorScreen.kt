@@ -62,9 +62,9 @@ fun MonitorScreen(
 
         item {
             ChartGlassCard(
-                title = "Network Latency (Ping)",
-                value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else "Offline",
-                subtitle = "Jitter ±${telemetry.jitterMs} ms",
+                title = "TCP Connection Latency (${telemetry.latencyHost})",
+                value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else telemetry.latencyStatus.label,
+                subtitle = if (telemetry.pingMs >= 0) "Jitter ±${telemetry.jitterMs} ms • TCP handshake" else "TCP probe unavailable",
                 accent = GlassColors.AccentCyan,
                 values = pingHistory
             )

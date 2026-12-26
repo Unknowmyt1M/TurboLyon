@@ -56,6 +56,81 @@ class TurboPreferences(context: Context) {
         prefs.edit().putString("${KEY_GAME_PROFILE_PREFIX}$packageName", profile.name).apply()
     }
 
+    fun pruneUninstalledApps(installedPackages: Set<String>) {
+        if (installedPackages.isEmpty()) return
+        val editor = prefs.edit()
+        var changed = false
+
+        val custom = getCustomGames()
+        val keptCustom = custom.filterTo(mutableSetOf()) { it in installedPackages }
+        if (keptCustom.size != custom.size) {
+            editor.putStringSet(KEY_CUSTOM_GAMES, keptCustom)
+            changed = true
+        }
+
+        val pinned = getPinnedGames()
+        val keptPinned = pinned.filterTo(mutableSetOf()) { it in installedPackages }
+        if (keptPinned.size != pinned.size) {
+            editor.putStringSet(KEY_PINNED_GAMES, keptPinned)
+            changed = true
+        }
+
+        prefs.all.keys
+            .filter { it.startsWith(KEY_GAME_PROFILE_PREFIX) }
+            .forEach { key ->
+                val pkg = key.removePrefix(KEY_GAME_PROFILE_PREFIX)
+                if (pkg !in installedPackages) {
+                    editor.remove(key)
+                    changed = true
+                }
+            }
+
+        if (changed) editor.apply()
+    }
+
+    fun saveRestoreState(state: RestorableSystemState) {
+        val obj = JSONObject()
+            .put("dndChanged", state.dndChanged)
+            .put("origDnd", state.originalDndFilter)
+            .put("appDnd", state.appliedDndFilter)
+            .put("rotChanged", state.rotateChanged)
+            .put("origRot", state.originalAutoRotate)
+            .put("appRot", state.appliedAutoRotate)
+            .put("briChanged", state.brightnessChanged)
+            .put("origBriMode", state.originalBrightnessMode)
+            .put("origBri", state.originalBrightness)
+            .put("appBriMode", state.appliedBrightnessMode)
+            .put("appBri", state.appliedBrightness)
+            .put("ts", state.activeTimestampMs)
+        // Use commit() so restore state survives sudden process termination
+        prefs.edit().putString(KEY_RESTORE_STATE, obj.toString()).commit()
+    }
+
+    fun loadRestoreState(): RestorableSystemState? {
+        val raw = prefs.getString(KEY_RESTORE_STATE, null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            RestorableSystemState(
+                dndChanged = obj.optBoolean("dndChanged", false),
+                originalDndFilter = obj.optInt("origDnd", -1),
+                appliedDndFilter = obj.optInt("appDnd", -1),
+                rotateChanged = obj.optBoolean("rotChanged", false),
+                originalAutoRotate = obj.optInt("origRot", -1),
+                appliedAutoRotate = obj.optInt("appRot", -1),
+                brightnessChanged = obj.optBoolean("briChanged", false),
+                originalBrightnessMode = obj.optInt("origBriMode", -1),
+                originalBrightness = obj.optInt("origBri", -1),
+                appliedBrightnessMode = obj.optInt("appBriMode", -1),
+                appliedBrightness = obj.optInt("appBri", -1),
+                activeTimestampMs = obj.optLong("ts", 0L)
+            )
+        }.getOrNull()?.takeIf { it.hasAnyChange }
+    }
+
+    fun clearRestoreState() {
+        prefs.edit().remove(KEY_RESTORE_STATE).commit()
+    }
+
     fun recordSession(session: GamingSession) {
         val updated = (listOf(session) + _sessions.value).take(30)
         _sessions.value = updated
@@ -177,6 +252,7 @@ class TurboPreferences(context: Context) {
         private const val KEY_SESSIONS = "gaming_sessions"
         private const val KEY_FLOATING_NOTE = "floating_note_text"
         private const val KEY_FLOATING_APPS = "floating_dock_apps"
+        private const val KEY_RESTORE_STATE = "pending_system_restore"
 
         val DEFAULT_FLOATING_APPS = setOf(
             "com.whatsapp",

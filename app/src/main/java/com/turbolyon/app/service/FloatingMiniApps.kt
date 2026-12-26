@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.TypedValue
@@ -24,13 +25,17 @@ import android.widget.TextView
 import com.turbolyon.app.data.TurboPreferences
 
 class FloatingMiniApps(
-    private val context: Context,
+    context: Context,
     private val windowManager: WindowManager,
     private val prefs: TurboPreferences
 ) {
+    private val appContext = context.applicationContext
+
     private var browserView: View? = null
     private var webView: WebView? = null
     private var notesView: View? = null
+    private var notesEditor: EditText? = null
+    private var notesWatcher: TextWatcher? = null
     private var calcView: View? = null
     private var touchGuardView: View? = null
 
@@ -57,16 +62,50 @@ class FloatingMiniApps(
         if (touchGuardView != null) closeTouchGuard() else openTouchGuard()
     }
 
+    fun onConfigurationChanged() {
+        clampWindowToScreen(browserView)
+        clampWindowToScreen(notesView)
+        clampWindowToScreen(calcView)
+    }
+
+    private fun clampWindowToScreen(view: View?) {
+        val v = view ?: return
+        if (!v.isAttachedToWindow) return
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val dm = appContext.resources.displayMetrics
+        val maxX = (dm.widthPixels - v.width.coerceAtLeast(dp(120))).coerceAtLeast(0)
+        val maxY = (dm.heightPixels - v.height.coerceAtLeast(dp(120))).coerceAtLeast(0)
+        lp.x = lp.x.coerceIn(0, maxX)
+        lp.y = lp.y.coerceIn(0, maxY)
+        runCatching { windowManager.updateViewLayout(v, lp) }
+    }
+
+    private fun safeAddView(view: View, params: WindowManager.LayoutParams): Boolean {
+        if (!Settings.canDrawOverlays(appContext)) return false
+        return runCatching {
+            windowManager.addView(view, params)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun safeRemoveView(view: View?) {
+        val v = view ?: return
+        runCatching {
+            if (v.isAttachedToWindow) {
+                windowManager.removeView(v)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun openBrowser() {
+        if (browserView != null || !Settings.canDrawOverlays(appContext)) return
         val params = createFloatingParams(dp(300), dp(390), focusable = true)
 
         val root = createGlassFrame()
-        val header = createDraggableHeader("Mini Browser", params, root) { closeBrowser() }
-        root.addView(header)
+        root.addView(createDraggableHeader("Mini Browser", params, root) { closeBrowser() })
 
-        // Address bar row
-        val bar = LinearLayout(context).apply {
+        val bar = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(2), dp(8), dp(6))
@@ -74,7 +113,7 @@ class FloatingMiniApps(
         val backBtn = makeIconBtn("‹") {
             if (webView?.canGoBack() == true) webView?.goBack()
         }
-        val urlInput = EditText(context).apply {
+        val urlInput = EditText(appContext).apply {
             hint = "Search or URL"
             setText("https://duckduckgo.com")
             setTextColor(Color.WHITE)
@@ -99,7 +138,7 @@ class FloatingMiniApps(
         bar.addView(reloadBtn)
         root.addView(bar)
 
-        val wv = WebView(context).apply {
+        val wv = WebView(appContext).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webChromeClient = WebChromeClient()
@@ -115,7 +154,6 @@ class FloatingMiniApps(
                 1f
             )
         }
-        webView = wv
 
         urlInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
@@ -132,27 +170,51 @@ class FloatingMiniApps(
 
         root.addView(wv)
 
-        runCatching {
-            windowManager.addView(root, params)
+        if (safeAddView(root, params)) {
+            webView = wv
             browserView = root
+        } else {
+            runCatching {
+                wv.stopLoading()
+                wv.destroy()
+            }
         }
     }
 
     private fun closeBrowser() {
-        webView?.destroy()
+        val wv = webView
         webView = null
-        browserView?.let { runCatching { windowManager.removeView(it) } }
+        val bv = browserView
         browserView = null
+        if (wv != null) {
+            runCatching {
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.removeAllViews()
+                wv.destroy()
+            }
+        }
+        safeRemoveView(bv)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun openNotes() {
+        if (notesView != null || !Settings.canDrawOverlays(appContext)) return
         val params = createFloatingParams(dp(260), dp(260), focusable = true)
 
         val root = createGlassFrame()
         root.addView(createDraggableHeader("Quick Notes", params, root) { closeNotes() })
 
-        val editor = EditText(context).apply {
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                prefs.saveFloatingNote(s?.toString().orEmpty())
+            }
+        }
+
+        val editor = EditText(appContext).apply {
             setText(prefs.getFloatingNote())
             hint = "Redeem codes, builds, reminders…"
             setTextColor(Color.WHITE)
@@ -166,29 +228,35 @@ class FloatingMiniApps(
                 0,
                 1f
             )
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(s: Editable?) {
-                    prefs.saveFloatingNote(s?.toString().orEmpty())
-                }
-            })
+            addTextChangedListener(watcher)
         }
         root.addView(editor)
 
-        runCatching {
-            windowManager.addView(root, params)
+        if (safeAddView(root, params)) {
+            notesEditor = editor
+            notesWatcher = watcher
             notesView = root
+        } else {
+            editor.removeTextChangedListener(watcher)
         }
     }
 
     private fun closeNotes() {
-        notesView?.let { runCatching { windowManager.removeView(it) } }
+        val watcher = notesWatcher
+        val editor = notesEditor
+        notesWatcher = null
+        notesEditor = null
+        if (watcher != null && editor != null) {
+            runCatching { editor.removeTextChangedListener(watcher) }
+        }
+        val v = notesView
         notesView = null
+        safeRemoveView(v)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun openCalculator() {
+        if (calcView != null || !Settings.canDrawOverlays(appContext)) return
         val params = createFloatingParams(dp(230), WindowManager.LayoutParams.WRAP_CONTENT, focusable = false)
 
         val root = createGlassFrame()
@@ -199,7 +267,7 @@ class FloatingMiniApps(
         var firstVal = 0.0
         var resetNext = false
 
-        val display = TextView(context).apply {
+        val display = TextView(appContext).apply {
             text = "0"
             setTextColor(Color.rgb(124, 231, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
@@ -218,10 +286,11 @@ class FloatingMiniApps(
         }
 
         fun formatNum(d: Double): String {
-            return if (d == d.toLong().toDouble()) d.toLong().toString() else String.format("%.4f", d).trimEnd('0').trimEnd('.')
+            return if (d == d.toLong().toDouble()) d.toLong().toString()
+            else String.format("%.4f", d).trimEnd('0').trimEnd('.')
         }
 
-        val grid = GridLayout(context).apply {
+        val grid = GridLayout(appContext).apply {
             columnCount = 4
             rowCount = 4
             setPadding(dp(8), dp(2), dp(8), dp(10))
@@ -237,7 +306,7 @@ class FloatingMiniApps(
         buttons.forEach { label ->
             val isOp = label in listOf("÷", "×", "−", "+", "=")
             val isClear = label == "C"
-            val btn = TextView(context).apply {
+            val btn = TextView(appContext).apply {
                 text = label
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -302,20 +371,20 @@ class FloatingMiniApps(
         }
         root.addView(grid)
 
-        runCatching {
-            windowManager.addView(root, params)
+        if (safeAddView(root, params)) {
             calcView = root
         }
     }
 
     private fun closeCalculator() {
-        calcView?.let { runCatching { windowManager.removeView(it) } }
+        val v = calcView
         calcView = null
+        safeRemoveView(v)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun openTouchGuard() {
-        if (touchGuardView != null) return
+        if (touchGuardView != null || !Settings.canDrawOverlays(appContext)) return
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -325,25 +394,25 @@ class FloatingMiniApps(
             PixelFormat.TRANSLUCENT
         )
 
-        val shield = LinearLayout(context).apply {
+        val shield = LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.argb(218, 4, 7, 16))
         }
 
-        val lockLabel = TextView(context).apply {
+        val lockLabel = TextView(appContext).apply {
             text = "Touch Guard Active"
             setTextColor(Color.rgb(124, 231, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        val hintLabel = TextView(context).apply {
+        val hintLabel = TextView(appContext).apply {
             text = "Game stays running with accidental touches blocked"
             setTextColor(Color.argb(170, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setPadding(0, dp(6), 0, dp(22))
         }
-        val unlockBtn = TextView(context).apply {
+        val unlockBtn = TextView(appContext).apply {
             text = "Tap twice to Unlock"
             setTextColor(Color.rgb(6, 12, 26))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -369,20 +438,20 @@ class FloatingMiniApps(
         shield.addView(hintLabel)
         shield.addView(unlockBtn)
 
-        runCatching {
-            windowManager.addView(shield, params)
+        if (safeAddView(shield, params)) {
             touchGuardView = shield
         }
     }
 
     private fun closeTouchGuard() {
-        touchGuardView?.let { runCatching { windowManager.removeView(it) } }
+        val v = touchGuardView
         touchGuardView = null
+        safeRemoveView(v)
     }
 
     private fun createGlassFrame(): LinearLayout {
         val opacity = prefs.settings.value.hudOpacity
-        return LinearLayout(context).apply {
+        return LinearLayout(appContext).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 cornerRadius = dp(22).toFloat()
@@ -399,19 +468,19 @@ class FloatingMiniApps(
         hostView: View,
         onClose: () -> Unit
     ): LinearLayout {
-        val header = LinearLayout(context).apply {
+        val header = LinearLayout(appContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(10), dp(10), dp(8))
         }
-        val titleTv = TextView(context).apply {
-            text = "⠿  $title"
+        val titleTv = TextView(appContext).apply {
+            text = title
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val closeTv = TextView(context).apply {
+        val closeTv = TextView(appContext).apply {
             text = "✕"
             setTextColor(Color.argb(210, 255, 255, 255))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -435,9 +504,14 @@ class FloatingMiniApps(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - touchX).toInt()
-                    params.y = startY + (event.rawY - touchY).toInt()
-                    runCatching { windowManager.updateViewLayout(hostView, params) }
+                    val dm = appContext.resources.displayMetrics
+                    val maxX = (dm.widthPixels - hostView.width.coerceAtLeast(dp(120))).coerceAtLeast(0)
+                    val maxY = (dm.heightPixels - hostView.height.coerceAtLeast(dp(120))).coerceAtLeast(0)
+                    params.x = (startX + (event.rawX - touchX).toInt()).coerceIn(0, maxX)
+                    params.y = (startY + (event.rawY - touchY).toInt()).coerceIn(0, maxY)
+                    if (hostView.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(hostView, params) }
+                    }
                     true
                 }
                 else -> false
@@ -447,7 +521,7 @@ class FloatingMiniApps(
     }
 
     private fun makeIconBtn(symbol: String, onClick: () -> Unit): TextView {
-        return TextView(context).apply {
+        return TextView(appContext).apply {
             text = symbol
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -477,5 +551,5 @@ class FloatingMiniApps(
         }
     }
 
-    private fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = (value * appContext.resources.displayMetrics.density).toInt()
 }

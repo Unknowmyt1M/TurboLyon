@@ -13,11 +13,9 @@ import com.turbolyon.app.data.TurboProfile
 import com.turbolyon.app.data.TurboSettings
 import com.turbolyon.app.service.TurboOverlayService
 import com.turbolyon.app.util.PermissionUtils
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class TurboViewModel(application: Application) : AndroidViewModel(application) {
@@ -30,17 +28,11 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<TurboSettings> = prefs.settings
     val sessions: StateFlow<List<GamingSession>> = prefs.sessions
 
-    private val _telemetry = MutableStateFlow(TelemetrySnapshot())
-    val telemetry: StateFlow<TelemetrySnapshot> = _telemetry.asStateFlow()
-
-    private val _pingHistory = MutableStateFlow<List<Float>>(emptyList())
-    val pingHistory: StateFlow<List<Float>> = _pingHistory.asStateFlow()
-
-    private val _speedHistory = MutableStateFlow<List<Float>>(emptyList())
-    val speedHistory: StateFlow<List<Float>> = _speedHistory.asStateFlow()
-
-    private val _tempHistory = MutableStateFlow<List<Float>>(emptyList())
-    val tempHistory: StateFlow<List<Float>> = _tempHistory.asStateFlow()
+    // Single shared telemetry stream owned by TelemetryMonitor
+    val telemetry: StateFlow<TelemetrySnapshot> = monitor.snapshot
+    val pingHistory: StateFlow<List<Float>> = monitor.latencyHistory
+    val speedHistory: StateFlow<List<Float>> = monitor.speedHistory
+    val tempHistory: StateFlow<List<Float>> = monitor.tempHistory
 
     private val _games = MutableStateFlow<List<GameApp>>(emptyList())
     val games: StateFlow<List<GameApp>> = _games.asStateFlow()
@@ -54,37 +46,20 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
     private val _permissions = MutableStateFlow(PermissionUtils.checkAll(application))
     val permissions: StateFlow<PermissionState> = _permissions.asStateFlow()
 
-    private val _turboActive = MutableStateFlow(TurboOverlayService.isRunning)
-    val turboActive: StateFlow<Boolean> = _turboActive.asStateFlow()
+    val turboActive: StateFlow<Boolean> = TurboOverlayService.isRunningFlow
 
     init {
         refreshGames()
-        startTelemetry()
+        monitor.acquire(CONSUMER_ID)
     }
 
-    private fun startTelemetry() {
-        viewModelScope.launch {
-            while (isActive) {
-                val cfg = settings.value
-                val snap = monitor.sample(cfg.pingHost)
-                _telemetry.value = snap
-                _turboActive.value = TurboOverlayService.isRunning
-
-                if (snap.pingMs >= 0) {
-                    _pingHistory.value = (_pingHistory.value + snap.pingMs.toFloat()).takeLast(32)
-                }
-                val speedKb = (snap.downloadBps / 1024f)
-                _speedHistory.value = (_speedHistory.value + speedKb).takeLast(32)
-                _tempHistory.value = (_tempHistory.value + snap.batteryTempC).takeLast(32)
-
-                delay(cfg.pollingIntervalSec * 1000L)
-            }
-        }
+    override fun onCleared() {
+        monitor.release(CONSUMER_ID)
+        super.onCleared()
     }
 
     fun refreshPermissions() {
         _permissions.value = PermissionUtils.checkAll(app)
-        _turboActive.value = TurboOverlayService.isRunning
     }
 
     fun refreshGames() {
@@ -131,7 +106,6 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleManualTurbo() {
         if (TurboOverlayService.isRunning) {
             TurboOverlayService.stop(app)
-            _turboActive.value = false
         } else {
             TurboOverlayService.start(
                 context = app,
@@ -139,22 +113,28 @@ class TurboViewModel(application: Application) : AndroidViewModel(application) {
                 gameName = "Quick Turbo",
                 profile = settings.value.defaultProfile
             )
-            _turboActive.value = true
         }
     }
 
     fun launchGame(game: GameApp) {
+        val launchIntent = app.packageManager.getLaunchIntentForPackage(game.packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (launchIntent == null) {
+            // Game may have been uninstalled; refresh list safely
+            refreshGames()
+            return
+        }
+        val assignedProfile = prefs.getGameProfile(game.packageName, settings.value.defaultProfile)
         TurboOverlayService.start(
             context = app,
             packageName = game.packageName,
             gameName = game.label,
-            profile = game.profile
+            profile = assignedProfile
         )
-        _turboActive.value = true
-        val launchIntent = app.packageManager.getLaunchIntentForPackage(game.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (launchIntent != null) {
-            runCatching { app.startActivity(launchIntent) }
-        }
+        runCatching { app.startActivity(launchIntent) }
+    }
+
+    companion object {
+        private const val CONSUMER_ID = "turbo_viewmodel"
     }
 }

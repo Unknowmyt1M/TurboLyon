@@ -19,6 +19,15 @@ data class GameApp(
     val totalPlayMs: Long = 0L
 )
 
+enum class LatencyStatus(val label: String) {
+    UNKNOWN("Measuring"),
+    MEASURED("TCP"),
+    OFFLINE("Offline"),
+    DNS_ERROR("DNS error"),
+    TIMEOUT("Timeout"),
+    UNREACHABLE("Unreachable")
+}
+
 data class TelemetrySnapshot(
     val timestampMs: Long = System.currentTimeMillis(),
     val ramUsedMb: Long = 0L,
@@ -29,12 +38,36 @@ data class TelemetrySnapshot(
     val isCharging: Boolean = false,
     val downloadBps: Long = 0L,
     val uploadBps: Long = 0L,
+    /**
+     * TCP handshake connection latency in ms (NOT ICMP ping).
+     * Negative (-1) when unavailable or failed; never reported as 0 ms on failure.
+     */
     val pingMs: Int = -1,
     val jitterMs: Int = 0,
+    val latencyStatus: LatencyStatus = LatencyStatus.UNKNOWN,
+    val latencyHost: String = "1.1.1.1",
     val wifiRssiDbm: Int? = null,
     val wifiLinkMbps: Int? = null,
     val networkType: String = "Offline"
 )
+
+data class RestorableSystemState(
+    val dndChanged: Boolean = false,
+    val originalDndFilter: Int = -1,
+    val appliedDndFilter: Int = -1,
+    val rotateChanged: Boolean = false,
+    val originalAutoRotate: Int = -1,
+    val appliedAutoRotate: Int = -1,
+    val brightnessChanged: Boolean = false,
+    val originalBrightnessMode: Int = -1,
+    val originalBrightness: Int = -1,
+    val appliedBrightnessMode: Int = -1,
+    val appliedBrightness: Int = -1,
+    val activeTimestampMs: Long = 0L
+) {
+    val hasAnyChange: Boolean
+        get() = dndChanged || rotateChanged || brightnessChanged
+}
 
 data class GamingSession(
     val id: String,

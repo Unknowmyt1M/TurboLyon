@@ -157,6 +157,7 @@ private fun TurboLyonRoot(
                             onSelectDefaultProfile = { profile ->
                                 vm.updateSettings { it.copy(defaultProfile = profile) }
                             },
+                            onSelectGameProfile = vm::setGameProfile,
                             onLaunchGame = vm::launchGame,
                             onTogglePin = vm::togglePin,
                             onOpenAppPicker = vm::loadAllAppsForPicker,

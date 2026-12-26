@@ -69,6 +69,7 @@ fun HomeScreen(
     turboActive: Boolean,
     onToggleTurbo: () -> Unit,
     onSelectDefaultProfile: (TurboProfile) -> Unit,
+    onSelectGameProfile: (String, TurboProfile) -> Unit,
     onLaunchGame: (GameApp) -> Unit,
     onTogglePin: (String) -> Unit,
     onOpenAppPicker: () -> Unit,
@@ -146,9 +147,13 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         GlassStatTile(
-                            label = "Ping",
+                            label = "TCP Latency",
                             value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else "—",
-                            subtext = if (telemetry.jitterMs > 0) "±${telemetry.jitterMs} ms jitter" else telemetry.networkType,
+                            subtext = when {
+                                telemetry.pingMs >= 0 && telemetry.jitterMs > 0 -> "±${telemetry.jitterMs} ms • ${telemetry.networkType}"
+                                telemetry.pingMs >= 0 -> "${telemetry.latencyHost} • TCP"
+                                else -> telemetry.latencyStatus.label
+                            },
                             accent = pingColor(telemetry.pingMs),
                             modifier = Modifier.weight(1f)
                         )
@@ -302,7 +307,8 @@ fun HomeScreen(
                 GameRowCard(
                     game = game,
                     onLaunch = { onLaunchGame(game) },
-                    onTogglePin = { onTogglePin(game.packageName) }
+                    onTogglePin = { onTogglePin(game.packageName) },
+                    onSelectProfile = { profile -> onSelectGameProfile(game.packageName, profile) }
                 )
             }
         }
@@ -388,74 +394,116 @@ fun HomeScreen(
 private fun GameRowCard(
     game: GameApp,
     onLaunch: () -> Unit,
-    onTogglePin: () -> Unit
+    onTogglePin: () -> Unit,
+    onSelectProfile: (TurboProfile) -> Unit
 ) {
     GlassCard(cornerRadius = 22.dp, contentPadding = 14.dp, onClick = onLaunch) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AppIconImage(game.icon, game.label)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppIconImage(game.icon, game.label)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = game.label,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = GlassColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (game.isPinned) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned",
+                                tint = GlassColors.AccentCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = game.label,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.TextPrimary,
+                        text = "${game.profile.label} • ${game.profile.subtitle}",
+                        fontSize = 11.5.sp,
+                        color = GlassColors.TextSecondary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (game.isPinned) {
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pinned",
-                            tint = GlassColors.AccentCyan,
-                            modifier = Modifier.size(13.dp)
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable { onTogglePin() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = "Pin",
+                        tint = if (game.isPinned) GlassColors.AccentCyan else GlassColors.TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(GlassColors.AccentCyan, GlassColors.AccentViolet))
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Launch",
+                        tint = Color(0xFF061020),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+
+            // Per-game profile selector
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TurboProfile.entries.forEach { profile ->
+                    val selected = game.profile == profile
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (selected) GlassColors.AccentCyan.copy(alpha = 0.20f)
+                                else Color.White.copy(alpha = 0.05f)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) GlassColors.AccentCyan.copy(alpha = 0.65f)
+                                else Color.White.copy(alpha = 0.10f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectProfile(profile) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = profile.label,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) GlassColors.AccentCyan else GlassColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${game.profile.label} profile",
-                    fontSize = 12.sp,
-                    color = GlassColors.TextSecondary
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .clickable { onTogglePin() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PushPin,
-                    contentDescription = "Pin",
-                    tint = if (game.isPinned) GlassColors.AccentCyan else GlassColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.linearGradient(listOf(GlassColors.AccentCyan, GlassColors.AccentViolet))
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Launch",
-                    tint = Color(0xFF061020),
-                    modifier = Modifier.size(22.dp)
-                )
             }
         }
     }
