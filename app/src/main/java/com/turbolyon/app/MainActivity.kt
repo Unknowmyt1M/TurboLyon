@@ -9,10 +9,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
@@ -144,6 +151,11 @@ private fun TurboLyonRoot(
                 }
             )
         } else {
+            val density = LocalDensity.current
+            var dockHeightDp by remember { mutableStateOf(88.dp) }
+            val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val safeBottomContentPadding = dockHeightDp + navBottomDp + 24.dp
+
             Box(modifier = Modifier.fillMaxSize()) {
                 Crossfade(targetState = selectedTab, label = "tabCrossfade") { tab ->
                     when (tab) {
@@ -153,6 +165,7 @@ private fun TurboLyonRoot(
                             games = games,
                             allApps = allApps,
                             turboActive = turboActive,
+                            bottomContentPadding = safeBottomContentPadding,
                             onToggleTurbo = vm::toggleManualTurbo,
                             onSelectDefaultProfile = { profile ->
                                 vm.updateSettings { it.copy(defaultProfile = profile) }
@@ -169,6 +182,7 @@ private fun TurboLyonRoot(
                             speedHistory = speedHistory,
                             tempHistory = tempHistory,
                             sessions = sessions,
+                            bottomContentPadding = safeBottomContentPadding,
                             onClearSessions = vm::clearSessions
                         )
                         else -> SettingsScreen(
@@ -177,6 +191,7 @@ private fun TurboLyonRoot(
                             allApps = allApps,
                             floatingDockPkgs = floatingDockPkgs,
                             openDockPickerOnStart = openDockPickerFlag,
+                            bottomContentPadding = safeBottomContentPadding,
                             onConsumeOpenDockPicker = onConsumeOpenDockPicker,
                             onLoadAllApps = vm::loadAllAppsForPicker,
                             onToggleDockApp = vm::toggleFloatingDockApp,
@@ -193,6 +208,12 @@ private fun TurboLyonRoot(
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .padding(horizontal = 24.dp, vertical = 14.dp)
+                        .onSizeChanged { size ->
+                            val measured = with(density) { size.height.toDp() }
+                            if (measured > 0.dp) {
+                                dockHeightDp = measured + 14.dp
+                            }
+                        }
                         .fillMaxWidth()
                 )
             }

@@ -13,6 +13,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -67,6 +72,7 @@ fun HomeScreen(
     games: List<GameApp>,
     allApps: List<GameApp>,
     turboActive: Boolean,
+    bottomContentPadding: Dp = 148.dp,
     onToggleTurbo: () -> Unit,
     onSelectDefaultProfile: (TurboProfile) -> Unit,
     onSelectGameProfile: (String, TurboProfile) -> Unit,
@@ -76,10 +82,18 @@ fun HomeScreen(
     onToggleCustomApp: (String) -> Unit
 ) {
     var showPicker by remember { mutableStateOf(false) }
+    val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 52.dp, bottom = 120.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .displayCutoutPadding(),
+        contentPadding = PaddingValues(
+            start = 18.dp,
+            end = 18.dp,
+            top = topInset + 16.dp,
+            bottom = bottomContentPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Header

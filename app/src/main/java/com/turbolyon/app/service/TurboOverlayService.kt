@@ -71,9 +71,48 @@ class TurboOverlayService : Service() {
     private var sideBarView: View? = null
     private var miniHudView: TextView? = null
     private var isPanelOpen = false
+    private var isCompactMode = false
     private var miniHudActive = false
     private var sideBarMode: String? = null // "bright" or "vol"
     private var boostResetRunnable: Runnable? = null
+
+    private data class OverlayBounds(
+        val screenW: Int,
+        val screenH: Int,
+        val safeMarginX: Int,
+        val safeMarginTop: Int,
+        val safeMarginBottom: Int,
+        val stripWidth: Int,
+        val panelWidth: Int,
+        val gap: Int,
+        val maxHeight: Int
+    )
+
+    private fun computeOverlayBounds(): OverlayBounds {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val isLandscape = screenW > screenH
+        val marginX = dp(if (isLandscape) 16 else 10)
+        val marginTop = dp(if (isLandscape) 18 else 38)
+        val marginBottom = dp(if (isLandscape) 18 else 48)
+        val gap = dp(8)
+        val usableW = (screenW - marginX * 2).coerceAtLeast(dp(240))
+        val usableH = (screenH - marginTop - marginBottom).coerceAtLeast(dp(200))
+        val stripW = dp(62).coerceAtMost((usableW * 0.22f).toInt().coerceAtLeast(dp(54)))
+        val panelW = (usableW - stripW - gap).coerceIn(dp(220), dp(316))
+        return OverlayBounds(
+            screenW = screenW,
+            screenH = screenH,
+            safeMarginX = marginX,
+            safeMarginTop = marginTop,
+            safeMarginBottom = marginBottom,
+            stripWidth = stripW,
+            panelWidth = panelW,
+            gap = gap,
+            maxHeight = usableH
+        )
+    }
 
     // Saved panel position during session
     private var panelX = 0
@@ -171,9 +210,28 @@ class TurboOverlayService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        clampOverlayToScreen(groupView) { x, y ->
-            panelX = x
-            panelY = y
+        // Re-layout handle and open panel cleanly for new orientation/display dimensions
+        val hadPanel = isPanelOpen
+        if (hadPanel) {
+            removeVerticalSideBar(immediate = true)
+            clearPanelViewRefs()
+            val g = groupView
+            groupView = null
+            safeRemoveView(g)
+            isPanelOpen = false
+            panelPosInitialized = false
+            showTwoColumnGameTurbo()
+        }
+        handleView?.let { h ->
+            if (h.isAttachedToWindow) {
+                val lp = h.layoutParams as? WindowManager.LayoutParams
+                if (lp != null) {
+                    val bounds = computeOverlayBounds()
+                    val maxY = (bounds.screenH - bounds.safeMarginBottom - dp(86)).coerceAtLeast(bounds.safeMarginTop)
+                    lp.y = lp.y.coerceIn(bounds.safeMarginTop, maxY)
+                    runCatching { windowManager.updateViewLayout(h, lp) }
+                }
+            }
         }
         clampOverlayToScreen(miniHudView)
         miniApps.onConfigurationChanged()
@@ -282,56 +340,63 @@ class TurboOverlayService : Service() {
         if (handleView != null || !Settings.canDrawOverlays(this)) return
         val settings = (application as TurboLyonApp).preferences.settings.value
         val onRight = settings.sidebarOnRight
+        val bounds = computeOverlayBounds()
 
-        val handle = View(this).apply {
+        // Generous invisible touch target (24dp) around a slim 6dp glowing visual bar
+        val touchContainer = FrameLayout(this).apply {
+            alpha = 0f
+        }
+        val visualBar = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8).toFloat()
-                setColor(Color.argb(205, 255, 255, 255))
-                setStroke(dp(1), Color.argb(140, 124, 231, 255))
+                setColor(Color.argb(215, 255, 255, 255))
+                setStroke(dp(1), Color.argb(150, 124, 231, 255))
             }
-            alpha = 0f
         }
+        val barGravity = (if (onRight) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+        touchContainer.addView(visualBar, FrameLayout.LayoutParams(dp(6), dp(72), barGravity))
 
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             (if (awakeActive) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)
 
         val params = WindowManager.LayoutParams(
-            dp(7),
-            dp(86),
+            dp(24),
+            dp(96),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = (if (onRight) Gravity.END else Gravity.START) or Gravity.TOP
-            y = dp(110)
+            y = bounds.safeMarginTop + dp(48)
         }
 
         var initialY = 0
         var touchY = 0f
         var moved = false
-        handle.setOnTouchListener { v, event ->
+        touchContainer.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialY = params.y
                     touchY = event.rawY
                     moved = false
-                    v.animate().scaleX(1.35f).scaleY(0.95f).setDuration(110).start()
+                    visualBar.animate().scaleX(1.45f).scaleY(0.95f).setDuration(110).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dy) > dp(6)) moved = true
-                    val maxY = (resources.displayMetrics.heightPixels - dp(100)).coerceAtLeast(dp(24))
-                    params.y = (initialY + dy).coerceIn(dp(24), maxY)
-                    if (handle.isAttachedToWindow) {
-                        runCatching { windowManager.updateViewLayout(handle, params) }
+                    val b = computeOverlayBounds()
+                    val maxY = (b.screenH - b.safeMarginBottom - dp(96)).coerceAtLeast(b.safeMarginTop)
+                    params.y = (initialY + dy).coerceIn(b.safeMarginTop, maxY)
+                    if (touchContainer.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(touchContainer, params) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(140)
+                    visualBar.animate().scaleX(1f).scaleY(1f).setDuration(140)
                         .setInterpolator(OvershootInterpolator(1.2f)).start()
                     if (!moved && event.action == MotionEvent.ACTION_UP) togglePanel()
                     true
@@ -340,14 +405,25 @@ class TurboOverlayService : Service() {
             }
         }
 
-        if (safeAddView(handle, params)) {
-            handleView = handle
-            handle.animate().alpha(0.9f).setDuration(260).setInterpolator(DecelerateInterpolator()).start()
+        if (safeAddView(touchContainer, params)) {
+            handleView = touchContainer
+            touchContainer.animate().alpha(0.92f).setDuration(260).setInterpolator(DecelerateInterpolator()).start()
         }
     }
 
     private fun togglePanel() {
         if (isPanelOpen) closePanelAnimated() else showTwoColumnGameTurbo()
+    }
+
+    private fun switchCompactMode() {
+        isCompactMode = !isCompactMode
+        removeVerticalSideBar(immediate = true)
+        clearPanelViewRefs()
+        val g = groupView
+        groupView = null
+        safeRemoveView(g)
+        isPanelOpen = false
+        showTwoColumnGameTurbo()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -357,11 +433,21 @@ class TurboOverlayService : Service() {
         val settings = app.preferences.settings.value
         val onRight = settings.sidebarOnRight
         val alphaInt = (settings.hudOpacity * 228).toInt().coerceIn(130, 245)
+        val bounds = computeOverlayBounds()
 
         if (!panelPosInitialized) {
-            panelX = dp(16)
-            panelY = dp(44)
+            val totalW = if (isCompactMode) bounds.panelWidth else bounds.stripWidth + bounds.gap + bounds.panelWidth
+            panelX = if (onRight) {
+                (bounds.screenW - totalW - bounds.safeMarginX).coerceAtLeast(bounds.safeMarginX)
+            } else {
+                bounds.safeMarginX
+            }
+            panelY = bounds.safeMarginTop
             panelPosInitialized = true
+        } else {
+            val totalW = if (isCompactMode) bounds.panelWidth else bounds.stripWidth + bounds.gap + bounds.panelWidth
+            panelX = panelX.coerceIn(0, (bounds.screenW - totalW).coerceAtLeast(0))
+            panelY = panelY.coerceIn(bounds.safeMarginTop, (bounds.screenH - bounds.safeMarginBottom - dp(120)).coerceAtLeast(bounds.safeMarginTop))
         }
 
         val group = LinearLayout(this).apply {
@@ -373,17 +459,21 @@ class TurboOverlayService : Service() {
             translationX = if (onRight) dp(28).toFloat() else -dp(28).toFloat()
         }
 
-        val appStrip = buildVerticalAppStrip(alphaInt)
-        val mainPanel = buildMainGlassPanel(alphaInt, group)
-
-        if (onRight) {
-            group.addView(mainPanel)
-            group.addView(spacerHorizontal(dp(9)))
-            group.addView(appStrip)
+        if (isCompactMode) {
+            group.addView(buildCompactGlassBar(alphaInt, bounds, group))
         } else {
-            group.addView(appStrip)
-            group.addView(spacerHorizontal(dp(9)))
-            group.addView(mainPanel)
+            val appStrip = buildVerticalAppStrip(alphaInt, bounds)
+            val mainPanel = buildMainGlassPanel(alphaInt, bounds, group)
+
+            if (onRight) {
+                group.addView(mainPanel)
+                group.addView(spacerHorizontal(bounds.gap))
+                group.addView(appStrip)
+            } else {
+                group.addView(appStrip)
+                group.addView(spacerHorizontal(bounds.gap))
+                group.addView(mainPanel)
+            }
         }
 
         val params = WindowManager.LayoutParams(
@@ -417,17 +507,128 @@ class TurboOverlayService : Service() {
         }
     }
 
-    private fun buildVerticalAppStrip(alphaInt: Int): LinearLayout {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildCompactGlassBar(
+        alphaInt: Int,
+        bounds: OverlayBounds,
+        group: LinearLayout
+    ): LinearLayout {
+        val barWidth = bounds.panelWidth.coerceAtMost(dp(296))
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.argb(alphaInt, 15, 19, 30))
+                setStroke(dp(1), Color.argb(90, 124, 231, 255))
+            }
+            layoutParams = LinearLayout.LayoutParams(barWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        val statsCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        pingText = TextView(this).apply {
+            text = "— ms"
+            setTextColor(Color.rgb(124, 231, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        tempValText = TextView(this).apply {
+            text = "—°"
+            setTextColor(Color.rgb(251, 191, 36))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(8), 0, 0, 0)
+        }
+        ramValText = TextView(this).apply {
+            text = "—%"
+            setTextColor(Color.rgb(167, 139, 250))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            setPadding(dp(8), 0, 0, 0)
+        }
+        titleRow.addView(pingText)
+        titleRow.addView(tempValText)
+        titleRow.addView(ramValText)
+        statsCol.addView(titleRow)
+
+        val expandBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(45, 124, 231, 255))
+            }
+            addView(
+                makeVectorIcon(R.drawable.ic_gt_hud, Color.rgb(124, 231, 255), dp(18)),
+                FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)
+            )
+            setOnClickListener { switchCompactMode() }
+        }
+        val closeBtn = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(30, 255, 255, 255))
+            }
+            addView(
+                makeVectorIcon(R.drawable.ic_gt_close, Color.WHITE, dp(16)),
+                FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            )
+            setOnClickListener { closePanelAnimated() }
+        }
+
+        bar.addView(statsCol)
+        bar.addView(expandBtn)
+        bar.addView(closeBtn)
+
+        var sx = 0
+        var sy = 0
+        var tx = 0f
+        var ty = 0f
+        bar.setOnTouchListener { _, event ->
+            val lp = group.tag as? WindowManager.LayoutParams ?: return@setOnTouchListener false
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = event.rawX; ty = event.rawY; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val b = computeOverlayBounds()
+                    val maxX = (b.screenW - group.width.coerceAtLeast(dp(120))).coerceAtLeast(0)
+                    val maxY = (b.screenH - b.safeMarginBottom - group.height.coerceAtLeast(dp(48))).coerceAtLeast(b.safeMarginTop)
+                    lp.x = (sx + (event.rawX - tx).toInt()).coerceIn(0, maxX)
+                    lp.y = (sy + (event.rawY - ty).toInt()).coerceIn(b.safeMarginTop, maxY)
+                    panelX = lp.x
+                    panelY = lp.y
+                    if (group.isAttachedToWindow) {
+                        runCatching { windowManager.updateViewLayout(group, lp) }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        return bar
+    }
+
+    private fun buildVerticalAppStrip(alphaInt: Int, bounds: OverlayBounds): LinearLayout {
+        val stripHeight = bounds.maxHeight.coerceAtMost(dp(420))
         val stripShell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(7), dp(10), dp(7), dp(10))
+            setPadding(dp(6), dp(8), dp(6), dp(8))
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
                 setColor(Color.argb(alphaInt, 16, 20, 32))
                 setStroke(dp(1), Color.argb(65, 255, 255, 255))
             }
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(410))
+            clipChildren = true
+            clipToPadding = true
+            layoutParams = LinearLayout.LayoutParams(bounds.stripWidth, stripHeight)
         }
 
         val scroll = ScrollView(this).apply {
@@ -442,6 +643,7 @@ class TurboOverlayService : Service() {
         val iconList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dp(2), 0, dp(2))
         }
 
         val selectedPkgs = (application as TurboLyonApp).preferences.getFloatingApps()
@@ -450,12 +652,21 @@ class TurboOverlayService : Service() {
         validPkgs.forEach { pkg ->
             val iconDrawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
             if (iconDrawable != null) {
-                val img = ImageView(this).apply {
-                    setImageDrawable(iconDrawable)
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                        bottomMargin = dp(10)
+                // Accessible 46dp touch target wrapping the app icon
+                val holder = FrameLayout(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
+                        bottomMargin = dp(4)
                     }
+                    val img = ImageView(this@TurboOverlayService).apply {
+                        setImageDrawable(iconDrawable)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        contentDescription = runCatching {
+                            packageManager.getApplicationLabel(
+                                packageManager.getApplicationInfo(pkg, 0)
+                            ).toString()
+                        }.getOrDefault(pkg)
+                    }
+                    addView(img, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER))
                     setOnClickListener { v ->
                         animatePress(v) {
                             closePanelAnimated()
@@ -463,7 +674,7 @@ class TurboOverlayService : Service() {
                         }
                     }
                 }
-                iconList.addView(img)
+                iconList.addView(holder)
             }
         }
 
@@ -471,7 +682,8 @@ class TurboOverlayService : Service() {
         stripShell.addView(scroll)
 
         val addBtn = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            contentDescription = "Edit floating apps"
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 topMargin = dp(6)
             }
             background = GradientDrawable().apply {
@@ -498,30 +710,48 @@ class TurboOverlayService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildMainGlassPanel(alphaInt: Int, group: LinearLayout): LinearLayout {
-        val panel = LinearLayout(this).apply {
+    private fun buildMainGlassPanel(
+        alphaInt: Int,
+        bounds: OverlayBounds,
+        group: LinearLayout
+    ): LinearLayout {
+        val outerPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(13), dp(11), dp(13), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(26).toFloat()
                 setColor(Color.argb(alphaInt, 15, 19, 30))
                 setStroke(dp(1), Color.argb(72, 255, 255, 255))
             }
-            layoutParams = LinearLayout.LayoutParams(dp(306), LinearLayout.LayoutParams.WRAP_CONTENT)
+            clipChildren = true
+            clipToPadding = true
+            layoutParams = LinearLayout.LayoutParams(bounds.panelWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        // Scrollable wrapper keeps every tool accessible even in short landscape height
+        val contentScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
         // 1. Draggable Header Row
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, 0, dp(9))
+            setPadding(dp(2), 0, 0, dp(8))
         }
         val brandTitle = TextView(this).apply {
             text = "TURBO LYON"
             setTextColor(Color.rgb(74, 199, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            letterSpacing = 0.12f
+            letterSpacing = 0.10f
         }
         timerText = TextView(this).apply {
             text = formatElapsed(System.currentTimeMillis() - timerStartMs)
@@ -537,14 +767,28 @@ class TurboOverlayService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                marginStart = dp(8)
+                marginStart = dp(6)
             }
         }
         val spacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
+        val compactBtn = FrameLayout(this).apply {
+            contentDescription = "Compact mode"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(4) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(28, 124, 231, 255))
+            }
+            addView(
+                makeVectorIcon(R.drawable.ic_gt_hud, Color.rgb(124, 231, 255), dp(16)),
+                FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER)
+            )
+            setOnClickListener { switchCompactMode() }
+        }
         val closeBtn = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            contentDescription = "Close panel"
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.argb(32, 255, 255, 255))
@@ -558,6 +802,7 @@ class TurboOverlayService : Service() {
         header.addView(brandTitle)
         header.addView(timerText)
         header.addView(spacer)
+        header.addView(compactBtn)
         header.addView(closeBtn)
 
         var sx = 0
@@ -571,11 +816,11 @@ class TurboOverlayService : Service() {
                     sx = lp.x; sy = lp.y; tx = event.rawX; ty = event.rawY; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dm = resources.displayMetrics
-                    val maxX = (dm.widthPixels - group.width.coerceAtLeast(dp(160))).coerceAtLeast(0)
-                    val maxY = (dm.heightPixels - group.height.coerceAtLeast(dp(160))).coerceAtLeast(0)
+                    val b = computeOverlayBounds()
+                    val maxX = (b.screenW - group.width.coerceAtLeast(dp(160))).coerceAtLeast(0)
+                    val maxY = (b.screenH - b.safeMarginBottom - group.height.coerceAtLeast(dp(160))).coerceAtLeast(b.safeMarginTop)
                     lp.x = (sx + (event.rawX - tx).toInt()).coerceIn(0, maxX)
-                    lp.y = (sy + (event.rawY - ty).toInt()).coerceIn(0, maxY)
+                    lp.y = (sy + (event.rawY - ty).toInt()).coerceIn(b.safeMarginTop, maxY)
                     panelX = lp.x
                     panelY = lp.y
                     if (group.isAttachedToWindow) {
@@ -586,7 +831,15 @@ class TurboOverlayService : Service() {
                 else -> false
             }
         }
-        panel.addView(header)
+        outerPanel.addView(header)
+        contentScroll.addView(panel)
+        outerPanel.addView(
+            contentScroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (bounds.maxHeight - dp(58)).coerceAtLeast(dp(140))
+            )
+        )
 
         // 2. Top Performance Split Box
         val topBox = LinearLayout(this).apply {
@@ -811,7 +1064,7 @@ class TurboOverlayService : Service() {
         bottomRow.addView(guardHero)
         panel.addView(bottomRow)
 
-        return panel
+        return outerPanel
     }
 
     private fun toggleVerticalSideBar(mode: String) {
