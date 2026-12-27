@@ -58,6 +58,22 @@ import androidx.compose.ui.unit.sp
 import com.turbolyon.app.data.GameApp
 import com.turbolyon.app.data.PermissionState
 import com.turbolyon.app.data.TurboSettings
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.ScreenLockRotation
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.turbolyon.app.ui.components.StaggeredEntrance
+import com.turbolyon.app.ui.components.bouncyClick
 import com.turbolyon.app.ui.components.GlassCard
 import com.turbolyon.app.ui.components.GlassSwitch
 import com.turbolyon.app.ui.theme.GlassColors
@@ -103,66 +119,83 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Settings",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp,
-                    color = GlassColors.TextPrimary
-                )
-                Text(
-                    text = "Glass UI • Zero ads • 100% on-device",
-                    fontSize = 13.sp,
-                    color = GlassColors.TextSecondary
-                )
+            StaggeredEntrance(index = 0) {
+                Column {
+                    Text(
+                        text = "Settings",
+                        fontSize = 31.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                        color = GlassColors.TextPrimary
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = "Liquid Glass • Zero ads • 100% on-device",
+                        fontSize = 12.5.sp,
+                        color = GlassColors.TextSecondary
+                    )
+                }
             }
         }
 
         // Permissions Section
         item { SectionHeader("PERMISSIONS") }
         item {
-            GlassCard(cornerRadius = 24.dp, contentPadding = 6.dp) {
-                Column {
-                    PermissionRow(
-                        title = "Display Over Other Apps",
-                        subtitle = "Required for floating Game Bar & HUD",
-                        granted = permissions.overlay,
-                        onClick = { PermissionUtils.openOverlaySettings(context) }
-                    )
-                    PermissionRow(
-                        title = "Do Not Disturb Access",
-                        subtitle = "Auto-silence alerts while gaming",
-                        granted = permissions.dnd,
-                        onClick = { PermissionUtils.openDndSettings(context) }
-                    )
-                    PermissionRow(
-                        title = "Modify System Settings",
-                        subtitle = "Per-game brightness & rotation lock",
-                        granted = permissions.writeSettings,
-                        onClick = { PermissionUtils.openWriteSettings(context) }
-                    )
-                    PermissionRow(
-                        title = "Usage Access",
-                        subtitle = "Optional — for automatic session detection",
-                        granted = permissions.usageAccess,
-                        onClick = { PermissionUtils.openUsageAccessSettings(context) }
-                    )
-                    PermissionRow(
-                        title = "Edit Floating Apps Strip",
-                        subtitle = "${floatingDockPkgs.size} installed apps pinned for side dock",
-                        granted = false,
-                        onClick = {
-                            onLoadAllApps()
-                            showDockPicker = true
-                        }
-                    )
-                    PermissionRow(
-                        title = "Re-open Setup Wizard",
-                        subtitle = "Walk through all permissions again",
-                        granted = false,
-                        onClick = { onUpdateSettings { s -> s.copy(onboardingDone = false) } }
-                    )
+            StaggeredEntrance(index = 1) {
+                GlassCard(cornerRadius = 26.dp, strong = true, contentPadding = 8.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        PermissionRow(
+                            icon = Icons.Rounded.Layers,
+                            accent = GlassColors.AccentCyan,
+                            title = "Display Over Other Apps",
+                            subtitle = "Floating Game Bar & Mini HUD",
+                            granted = permissions.overlay,
+                            onClick = { PermissionUtils.openOverlaySettings(context) }
+                        )
+                        PermissionRow(
+                            icon = Icons.Rounded.DoNotDisturbOn,
+                            accent = GlassColors.AccentViolet,
+                            title = "Do Not Disturb Access",
+                            subtitle = "Auto-silence alerts while gaming",
+                            granted = permissions.dnd,
+                            onClick = { PermissionUtils.openDndSettings(context) }
+                        )
+                        PermissionRow(
+                            icon = Icons.Rounded.Tune,
+                            accent = GlassColors.AccentAmber,
+                            title = "Modify System Settings",
+                            subtitle = "Per-game brightness & rotation lock",
+                            granted = permissions.writeSettings,
+                            onClick = { PermissionUtils.openWriteSettings(context) }
+                        )
+                        PermissionRow(
+                            icon = Icons.Rounded.QueryStats,
+                            accent = GlassColors.AccentBlue,
+                            title = "Usage Access",
+                            subtitle = "Optional session detection",
+                            granted = permissions.usageAccess,
+                            onClick = { PermissionUtils.openUsageAccessSettings(context) }
+                        )
+                        PermissionRow(
+                            icon = Icons.Rounded.Apps,
+                            accent = GlassColors.AccentMint,
+                            title = "Edit Floating Apps Strip",
+                            subtitle = "${floatingDockPkgs.size} installed apps pinned",
+                            granted = false,
+                            onClick = {
+                                onLoadAllApps()
+                                showDockPicker = true
+                            }
+                        )
+                        PermissionRow(
+                            icon = Icons.Rounded.RestartAlt,
+                            accent = GlassColors.AccentRose,
+                            title = "Re-open Setup Wizard",
+                            subtitle = "Walk through permissions again",
+                            granted = false,
+                            onClick = { onUpdateSettings { s -> s.copy(onboardingDone = false) } }
+                        )
+                    }
                 }
             }
         }
@@ -214,7 +247,11 @@ fun SettingsScreen(
                         checked = settings.overrideBrightness,
                         onCheckedChange = { onUpdateSettings { s -> s.copy(overrideBrightness = it) } }
                     )
-                    if (settings.overrideBrightness) {
+                    AnimatedVisibility(
+                        visible = settings.overrideBrightness,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
                         Column {
                             Text(
                                 text = "Brightness level: ${(settings.gamingBrightness * 100 / 255)}%",
@@ -262,7 +299,7 @@ fun SettingsScreen(
             GlassCard(cornerRadius = 24.dp, contentPadding = 16.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Ping Target",
+                        text = "TCP Latency Target",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = GlassColors.TextPrimary
@@ -460,6 +497,8 @@ private fun SectionHeader(title: String) {
 
 @Composable
 private fun PermissionRow(
+    icon: ImageVector,
+    accent: Color,
     title: String,
     subtitle: String,
     granted: Boolean,
@@ -468,21 +507,37 @@ private fun PermissionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .bouncyClick(pressedScale = 0.975f, onClick = onClick)
             .clip(RoundedCornerShape(18.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(accent.copy(alpha = 0.18f))
+                .border(1.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 14.5.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = GlassColors.TextPrimary
             )
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 color = GlassColors.TextSecondary
             )
         }
@@ -498,8 +553,8 @@ private fun PermissionRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = "Open settings",
-                tint = GlassColors.AccentAmber,
-                modifier = Modifier.size(22.dp)
+                tint = GlassColors.TextMuted,
+                modifier = Modifier.size(20.dp)
             )
         }
     }
@@ -543,16 +598,16 @@ private fun ChoiceChip(
 ) {
     Box(
         modifier = modifier
+            .bouncyClick(pressedScale = 0.93f, onClick = onClick)
             .clip(RoundedCornerShape(14.dp))
             .background(
-                if (selected) GlassColors.AccentCyan.copy(alpha = 0.22f) else GlassColors.GlassFill
+                if (selected) GlassColors.AccentCyan.copy(alpha = 0.24f) else GlassColors.GlassFill
             )
             .border(
                 width = 1.dp,
-                color = if (selected) GlassColors.AccentCyan.copy(alpha = 0.65f) else GlassColors.GlassBorderSubtle,
+                color = if (selected) GlassColors.AccentCyan.copy(alpha = 0.70f) else GlassColors.GlassBorderSubtle,
                 shape = RoundedCornerShape(14.dp)
             )
-            .clickable { onClick() }
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {

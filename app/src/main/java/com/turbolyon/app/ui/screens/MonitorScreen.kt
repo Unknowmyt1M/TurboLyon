@@ -1,7 +1,10 @@
 package com.turbolyon.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,9 +17,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,6 +38,8 @@ import com.turbolyon.app.data.TelemetryMonitor
 import com.turbolyon.app.data.TelemetrySnapshot
 import com.turbolyon.app.ui.components.GlassCard
 import com.turbolyon.app.ui.components.GlassSparkline
+import com.turbolyon.app.ui.components.PulsingDot
+import com.turbolyon.app.ui.components.StaggeredEntrance
 import com.turbolyon.app.ui.theme.GlassColors
 
 @Composable
@@ -57,52 +67,69 @@ fun MonitorScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Live Monitor",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.6).sp,
-                    color = GlassColors.TextPrimary
-                )
-                Text(
-                    text = "${telemetry.networkType}" +
-                        (telemetry.wifiLinkMbps?.let { " • $it Mbps link" } ?: "") +
-                        (telemetry.wifiRssiDbm?.let { " • $it dBm" } ?: ""),
-                    fontSize = 13.sp,
-                    color = GlassColors.TextSecondary
+            StaggeredEntrance(index = 0) {
+                Column {
+                    Text(
+                        text = "Live Monitor",
+                        fontSize = 31.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.8).sp,
+                        color = GlassColors.TextPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PulsingDot(
+                            color = if (telemetry.networkType == "Offline") GlassColors.AccentRose else GlassColors.AccentMint,
+                            active = telemetry.networkType != "Offline",
+                            size = 6.dp
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "${telemetry.networkType}" +
+                                (telemetry.wifiLinkMbps?.let { " • $it Mbps link" } ?: "") +
+                                (telemetry.wifiRssiDbm?.let { " • $it dBm" } ?: ""),
+                            fontSize = 12.5.sp,
+                            color = GlassColors.TextSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            StaggeredEntrance(index = 1) {
+                ChartGlassCard(
+                    title = "TCP Connection Latency (${telemetry.latencyHost})",
+                    value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else telemetry.latencyStatus.label,
+                    subtitle = if (telemetry.pingMs >= 0) "Jitter ±${telemetry.jitterMs} ms • TCP handshake" else "TCP probe unavailable",
+                    accent = GlassColors.AccentCyan,
+                    values = pingHistory
                 )
             }
         }
 
         item {
-            ChartGlassCard(
-                title = "TCP Connection Latency (${telemetry.latencyHost})",
-                value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else telemetry.latencyStatus.label,
-                subtitle = if (telemetry.pingMs >= 0) "Jitter ±${telemetry.jitterMs} ms • TCP handshake" else "TCP probe unavailable",
-                accent = GlassColors.AccentCyan,
-                values = pingHistory
-            )
+            StaggeredEntrance(index = 2) {
+                ChartGlassCard(
+                    title = "Download Throughput",
+                    value = TelemetryMonitor.formatSpeed(telemetry.downloadBps),
+                    subtitle = "Upload ${TelemetryMonitor.formatSpeed(telemetry.uploadBps)}",
+                    accent = GlassColors.AccentMint,
+                    values = speedHistory
+                )
+            }
         }
 
         item {
-            ChartGlassCard(
-                title = "Download Throughput",
-                value = TelemetryMonitor.formatSpeed(telemetry.downloadBps),
-                subtitle = "Upload ${TelemetryMonitor.formatSpeed(telemetry.uploadBps)}",
-                accent = GlassColors.AccentMint,
-                values = speedHistory
-            )
-        }
-
-        item {
-            ChartGlassCard(
-                title = "Battery Temperature",
-                value = String.format("%.1f°C", telemetry.batteryTempC),
-                subtitle = if (telemetry.batteryTempC >= 43f) "Thermal warning — cool down recommended" else "Healthy operating temperature",
-                accent = if (telemetry.batteryTempC >= 43f) GlassColors.AccentRose else GlassColors.AccentAmber,
-                values = tempHistory
-            )
+            StaggeredEntrance(index = 3) {
+                ChartGlassCard(
+                    title = "Battery Temperature",
+                    value = String.format("%.1f°C", telemetry.batteryTempC),
+                    subtitle = if (telemetry.batteryTempC >= 43f) "Thermal warning — cool down" else "Healthy operating range",
+                    accent = if (telemetry.batteryTempC >= 43f) GlassColors.AccentRose else GlassColors.AccentAmber,
+                    values = tempHistory
+                )
+            }
         }
 
         item {
@@ -192,7 +219,7 @@ private fun ChartGlassCard(
     accent: Color,
     values: List<Float>
 ) {
-    GlassCard(cornerRadius = 24.dp, contentPadding = 16.dp) {
+    GlassCard(cornerRadius = 26.dp, strong = true, accentGlow = accent.copy(alpha = 0.6f), contentPadding = 16.dp) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -7,7 +7,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -157,7 +165,18 @@ private fun TurboLyonRoot(
             val safeBottomContentPadding = dockHeightDp + navBottomDp + 24.dp
 
             Box(modifier = Modifier.fillMaxSize()) {
-                Crossfade(targetState = selectedTab, label = "tabCrossfade") { tab ->
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val direction = if (targetState > initialState) 1 else -1
+                        (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 6 * direction } +
+                            scaleIn(initialScale = 0.96f, animationSpec = tween(260))) togetherWith
+                            (fadeOut(tween(180)) +
+                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 8 * direction })
+                    },
+                    label = "tabSlideTransition"
+                ) { tab ->
                     when (tab) {
                         0 -> HomeScreen(
                             telemetry = telemetry,

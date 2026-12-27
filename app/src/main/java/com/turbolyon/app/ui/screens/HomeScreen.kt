@@ -60,8 +60,14 @@ import com.turbolyon.app.data.TelemetryMonitor
 import com.turbolyon.app.data.TelemetrySnapshot
 import com.turbolyon.app.data.TurboProfile
 import com.turbolyon.app.data.TurboSettings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import com.turbolyon.app.ui.components.GlassCard
+import com.turbolyon.app.ui.components.GlassHeroRing
 import com.turbolyon.app.ui.components.GlassStatTile
+import com.turbolyon.app.ui.components.PulsingDot
+import com.turbolyon.app.ui.components.StaggeredEntrance
+import com.turbolyon.app.ui.components.bouncyClick
 import com.turbolyon.app.ui.theme.GlassColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,105 +104,163 @@ fun HomeScreen(
     ) {
         // Header
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Turbo Lyon",
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.6).sp,
-                        color = GlassColors.TextPrimary
-                    )
-                    Text(
-                        text = if (turboActive) "Overlay HUD Active • Real telemetry" else "Ready for launch",
-                        fontSize = 13.sp,
-                        color = if (turboActive) GlassColors.AccentMint else GlassColors.TextSecondary
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                if (turboActive) {
-                                    listOf(GlassColors.AccentRose, Color(0xFFF97316))
-                                } else {
-                                    listOf(GlassColors.AccentCyan, GlassColors.AccentViolet)
-                                }
-                            )
-                        )
-                        .clickable { onToggleTurbo() }
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+            StaggeredEntrance(index = 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (turboActive) Icons.Rounded.Stop else Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = Color(0xFF061020),
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                    Column {
                         Text(
-                            text = if (turboActive) "Stop" else "Turbo",
-                            color = Color(0xFF061020),
+                            text = "Turbo Lyon",
+                            fontSize = 31.sp,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            letterSpacing = (-0.8).sp,
+                            color = GlassColors.TextPrimary
                         )
+                        Spacer(Modifier.height(3.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PulsingDot(
+                                color = if (turboActive) GlassColors.AccentMint else GlassColors.AccentCyan,
+                                active = true,
+                                size = 7.dp
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (turboActive) "Overlay HUD Active • Live" else "Ready for launch",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (turboActive) GlassColors.AccentMint else GlassColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .bouncyClick(pressedScale = 0.92f) { onToggleTurbo() }
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    if (turboActive) {
+                                        listOf(GlassColors.AccentRose, Color(0xFFF97316))
+                                    } else {
+                                        listOf(GlassColors.AccentCyan, GlassColors.AccentBlue, GlassColors.AccentViolet)
+                                    }
+                                )
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.45f), CircleShape)
+                            .padding(horizontal = 18.dp, vertical = 11.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (turboActive) Icons.Rounded.Stop else Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = Color(0xFF040B1A),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (turboActive) "Stop" else "Turbo",
+                                color = Color(0xFF040B1A),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Hero Glass Telemetry Grid
+        // Liquid-Glass Hero Dashboard with Animated RAM Gauge Ring
         item {
-            GlassCard(strong = true, cornerRadius = 28.dp, contentPadding = 14.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassStatTile(
-                            label = "TCP Latency",
-                            value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else "—",
-                            subtext = when {
-                                telemetry.pingMs >= 0 && telemetry.jitterMs > 0 -> "±${telemetry.jitterMs} ms • ${telemetry.networkType}"
-                                telemetry.pingMs >= 0 -> "${telemetry.latencyHost} • TCP"
-                                else -> telemetry.latencyStatus.label
-                            },
-                            accent = pingColor(telemetry.pingMs),
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassStatTile(
-                            label = "RAM Used",
-                            value = "${telemetry.ramPercent}%",
-                            subtext = "${telemetry.ramUsedMb} / ${telemetry.ramTotalMb} MB",
-                            accent = GlassColors.AccentViolet,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassStatTile(
-                            label = "Speed",
-                            value = "↓ ${TelemetryMonitor.formatSpeed(telemetry.downloadBps)}",
-                            subtext = "↑ ${TelemetryMonitor.formatSpeed(telemetry.uploadBps)}",
-                            accent = GlassColors.AccentMint,
-                            modifier = Modifier.weight(1f)
-                        )
-                        GlassStatTile(
-                            label = "Thermal",
-                            value = String.format("%.1f°C", telemetry.batteryTempC),
-                            subtext = "${telemetry.batteryPercent}% ${if (telemetry.isCharging) "⚡" else "battery"}",
-                            accent = tempColor(telemetry.batteryTempC),
-                            modifier = Modifier.weight(1f)
-                        )
+            StaggeredEntrance(index = 1) {
+                GlassCard(
+                    strong = true,
+                    cornerRadius = 30.dp,
+                    accentGlow = if (turboActive) GlassColors.AccentMint else GlassColors.AccentCyan,
+                    contentPadding = 16.dp
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            GlassHeroRing(
+                                progressPercent = telemetry.ramPercent,
+                                isTurboActive = turboActive
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (turboActive) "Gaming Session Live" else settings.defaultProfile.label,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GlassColors.TextPrimary
+                                )
+                                Text(
+                                    text = "${telemetry.ramUsedMb} / ${telemetry.ramTotalMb} MB used",
+                                    fontSize = 12.sp,
+                                    color = GlassColors.TextSecondary
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(GlassColors.AccentCyan.copy(alpha = 0.16f))
+                                            .border(1.dp, GlassColors.AccentCyan.copy(alpha = 0.35f), CircleShape)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else telemetry.latencyStatus.label,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = pingColor(telemetry.pingMs)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(tempColor(telemetry.batteryTempC).copy(alpha = 0.16f))
+                                            .border(1.dp, tempColor(telemetry.batteryTempC).copy(alpha = 0.35f), CircleShape)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = String.format("%.1f°C", telemetry.batteryTempC),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tempColor(telemetry.batteryTempC)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            GlassStatTile(
+                                label = "TCP Latency",
+                                value = if (telemetry.pingMs >= 0) "${telemetry.pingMs} ms" else "—",
+                                subtext = when {
+                                    telemetry.pingMs >= 0 && telemetry.jitterMs > 0 -> "±${telemetry.jitterMs} ms • ${telemetry.networkType}"
+                                    telemetry.pingMs >= 0 -> "${telemetry.latencyHost} • TCP"
+                                    else -> telemetry.latencyStatus.label
+                                },
+                                accent = pingColor(telemetry.pingMs),
+                                modifier = Modifier.weight(1f)
+                            )
+                            GlassStatTile(
+                                label = "Speed",
+                                value = "↓ ${TelemetryMonitor.formatSpeed(telemetry.downloadBps)}",
+                                subtext = "↑ ${TelemetryMonitor.formatSpeed(telemetry.uploadBps)}",
+                                accent = GlassColors.AccentMint,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -204,47 +268,51 @@ fun HomeScreen(
 
         // Profile Switcher
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "ACTIVE PROFILE",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                    color = GlassColors.TextMuted,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TurboProfile.entries.forEach { profile ->
-                        val selected = settings.defaultProfile == profile
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(
-                                    if (selected) GlassColors.AccentCyan.copy(alpha = 0.22f)
-                                    else GlassColors.GlassFill
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) GlassColors.AccentCyan.copy(alpha = 0.65f)
-                                    else GlassColors.GlassBorderSubtle,
-                                    shape = RoundedCornerShape(18.dp)
-                                )
-                                .clickable { onSelectDefaultProfile(profile) }
-                                .padding(vertical = 11.dp, horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = profile.label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) GlassColors.AccentCyan else GlassColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            StaggeredEntrance(index = 2) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "DEFAULT PROFILE",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.9.sp,
+                        color = GlassColors.TextMuted,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TurboProfile.entries.forEach { profile ->
+                            val selected = settings.defaultProfile == profile
+                            val bgColor by animateColorAsState(
+                                targetValue = if (selected) GlassColors.AccentCyan.copy(alpha = 0.24f) else GlassColors.GlassFill,
+                                animationSpec = tween(220),
+                                label = "profBg"
                             )
+                            val borderColor by animateColorAsState(
+                                targetValue = if (selected) GlassColors.AccentCyan.copy(alpha = 0.70f) else GlassColors.GlassBorderSubtle,
+                                animationSpec = tween(220),
+                                label = "profBorder"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bouncyClick(pressedScale = 0.94f) { onSelectDefaultProfile(profile) }
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(bgColor)
+                                    .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+                                    .padding(vertical = 11.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = profile.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) GlassColors.AccentCyan else GlassColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
